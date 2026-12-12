@@ -1168,10 +1168,10 @@ async function liveRenderOutputs() {
   const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
   sel.innerHTML = '';
   const add = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; o.title = text; sel.appendChild(o); };
-  add('', 'Windows default');
+  add('', live.defaultOut ? `Windows default: ${live.defaultOut.replace(/\s*\([^)]*\)\s*$/, '')}` : 'Windows default');
   for (const d of outs) add(d.deviceId, d.label.replace(/\s*\([^)]*\)\s*$/, '') + (/virtual|voicemeeter|cable/i.test(d.label) ? ' (virtual)' : ''));
   if (audioPrefs.sinkId && !outs.some((d) => d.deviceId === audioPrefs.sinkId)) add(audioPrefs.sinkId, `${audioPrefs.sinkLabel || 'Saved output'} (not connected)`);
-  sel.value = ctx.sinkId || '';
+  sel.value = audioPrefs.sinkId || '';
   metroRenderOutputs(outs);
   $('audioLatency').value = audioPrefs.latency === 'safe' ? 'safe' : 'low';
   liveRenderDelay();
@@ -1195,10 +1195,32 @@ async function liveSetOutput(id) {
     const o = $('audioOut').selectedOptions[0];
     audioPrefs.sinkLabel = id && o ? o.textContent : undefined;
     saveAudioPrefs();
+    if (!id) { live.defaultOut = null; await followDefaultOutput(); }
   } catch (e) {
     toast(`Could not switch output: ${e.message}`);
-    $('audioOut').value = ctx.sinkId || '';
+    $('audioOut').value = audioPrefs.sinkId || '';
   }
+  setTimeout(liveRenderDelay, 600);
+}
+
+// With Output on "Windows default", everything Mixmage plays (pads, decks, video, monitoring, the click
+// on "Same as Mixmage") goes to the device Windows calls default, and moves when that changes: a running
+// audio context does not move by itself. Chromium lists the default as "Default - <device name>".
+async function followDefaultOutput() {
+  if (audioPrefs.sinkId) return; // an output picked in Mixmage stays
+  const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+  const def = outs.find((d) => d.deviceId === 'default');
+  if (!def || !def.label) return;
+  const name = def.label.replace(/^Default\s*-\s*/, '');
+  const dev = outs.find((d) => d.deviceId !== 'default' && d.deviceId !== 'communications' && d.label === name);
+  const id = dev ? dev.deviceId : '';
+  if (live.defaultOut === name && ctx.sinkId === id) return;
+  const first = live.defaultOut == null;
+  try { await ctx.setSinkId(id); } catch (e) { toast(`Could not follow the Windows default output: ${e.message}`); return; }
+  live.defaultOut = name;
+  if (!first) toast(`Playing on ${name.replace(/\s*\([^)]*\)\s*$/, '')} (the Windows default).`);
+  const o = $('audioOut').querySelector('option[value=""]');
+  if (o) o.textContent = `Windows default: ${name.replace(/\s*\([^)]*\)\s*$/, '')}`;
   setTimeout(liveRenderDelay, 600);
 }
 
@@ -1286,6 +1308,8 @@ function initLive() {
   $('audioOut').addEventListener('change', (e) => liveSetOutput(e.target.value));
   wireMetro();
   wireAsio();
+  navigator.mediaDevices.addEventListener('devicechange', () => followDefaultOutput().catch(() => {}));
+  followDefaultOutput().catch(() => {});
   if (metroCfg().mode === 'on') metroCfg().mode = 'off'; // never start clicking by itself at launch
   metroRender();
   $('audioLatency').addEventListener('change', (e) => liveSetLatency(e.target.value));
