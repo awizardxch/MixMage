@@ -59,13 +59,18 @@ npm start
 
 Your library lives in `Videos/Video Sampler` (the app's original name).
 
-#### ASIO monitoring (zero-delay monitoring)
+#### ASIO: monitoring and playing through the interface's driver
 
 Mixmage plays through Chromium's audio engine, which goes through Windows' shared audio path:
 around 50 ms from an input to the speakers on a UMC404HD. In the Live tab, **Monitor → ASIO: <your
 interface's driver>** monitors inputs set to *Speakers* inside the interface's own ASIO driver
-instead, like a DAW does: about 6 ms at a 64-sample buffer. Pick the buffer (32-256 samples) and
-which outputs it plays on beside it; ⚙ opens the driver's settings. Takes still record as before.
+instead, like a DAW does: about 6 ms at a 64-sample buffer. Everything else Mixmage plays (pads,
+decks, keys, video sound and the click) goes through the driver too, streamed from the audio thread
+into a short buffer that follows the clock difference: about 20-30 ms from a pad press to the
+interface's outputs, against about 55 ms through Windows audio (Chromium still makes the sound, in
+its ~10 ms blocks). Pick the buffer (32-256 samples) and which outputs it plays on beside it; ⚙
+opens the driver's settings; the row shows both delays. Takes, Record output and the XCaster link
+are not affected. Set Mixmage's Output to the interface's own outputs too, so both share one clock.
 While Mixmage holds an ASIO driver, other programs (Ableton and so on) cannot use it; set Monitor
 back to *Windows audio* to let go of it.
 

@@ -175,6 +175,40 @@ async function linkSet(clients) {
   }
 }
 
+// ---------- all of Mixmage through ASIO ----------
+// While ASIO is on, everything Mixmage plays (outBus: pads, decks, video, monitoring, the click on
+// "Same as Mixmage") streams to the ASIO helper in 128-frame blocks and plays inside the driver's
+// callback; Chromium's own output is silenced. Recording and the XCaster link are not affected.
+const asioPlay = { node: null, starting: null, on: false, stats: null };
+
+async function asioPlaySet(on) {
+  asioPlay.on = on;
+  if (on && !asioPlay.node) {
+    asioPlay.starting = asioPlay.starting || (async () => {
+      await liveWorklet();
+      const node = new AudioWorkletNode(ctx, 'mixmage-send', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers', processorOptions: { block: 128 } });
+      const z = ctx.createGain();
+      z.gain.value = 0;
+      outBus.connect(node);
+      node.connect(z).connect(ctx.destination);
+      node.port.onmessage = (e) => window.api.asioPcm(e.data.buffer, ctx.sampleRate);
+      asioPlay.node = node;
+    })();
+    await asioPlay.starting;
+  }
+  if (asioPlay.node) asioPlay.node.port.postMessage({ on: asioPlay.on });
+  outGate.gain.setTargetAtTime(asioPlay.on ? 0 : 1, ctx.currentTime, 0.005);
+  if (asioPlay.on) {
+    window.api.asioSend(`play ${asioOutPair()}`);
+    window.api.asioSend('playgain 1');
+  }
+}
+
+function asioOutPair() {
+  const n = live.asio ? live.asio.outputs.length : 2;
+  return Math.max(0, Math.min(asioPrefs().out, n - 2));
+}
+
 // ---------- ASIO monitoring ----------
 const asioPrefs = () => {
   if (!audioPrefs.asio) audioPrefs.asio = { driver: '', buffer: 64, out: 0 };
@@ -200,7 +234,7 @@ function asioMatrix(info) {
   const nIn = info.inputs.length;
   const nOut = info.outputs.length;
   const g = Array.from({ length: nIn }, () => new Array(nOut).fill(0));
-  const o = Math.min(asioPrefs().out, Math.max(0, nOut - 2));
+  const o = Math.max(0, Math.min(asioPrefs().out, nOut - 2));
   for (const cfg of liveCfg().strips) {
     if (cfg.monitor !== true || !live.devices.some((d) => d.label === cfg.device)) continue;
     const ins = asioInputsOf(cfg).filter((c) => c < nIn);
@@ -225,6 +259,7 @@ async function asioConnect() {
 }
 
 function asioAfterChange() {
+  asioPlaySet(!!live.asio).catch((e) => toast(`ASIO: ${e.message}`));
   for (const r of live.strips) {
     if (!r.mon) continue;
     const g = monGains(r.cfg);
@@ -238,6 +273,7 @@ function asioAfterChange() {
 
 function asioOnEvent(m) {
   if (m.ready) { live.asio = m; asioAfterChange(); }
+  else if (m.play) { asioPlay.stats = m.play; if (live.asio) liveRenderDelay(); }
   else if (m.reset) $('audioDelay').textContent = 'ASIO: driver settings changed…';
   else if (m.closed) {
     if (live.asio) toast('The ASIO driver closed. Monitoring through Windows audio.');
@@ -288,7 +324,7 @@ function wireAsio() {
   window.api.linkState().then(onLink); // a client that connected before this page loaded
   $('monEngine').addEventListener('change', (e) => { asioPrefs().driver = e.target.value; saveAudioPrefs(); asioConnect(); });
   $('asioBuf').addEventListener('change', (e) => { asioPrefs().buffer = Number(e.target.value); saveAudioPrefs(); asioConnect(); });
-  $('asioOut').addEventListener('change', (e) => { asioPrefs().out = Number(e.target.value); saveAudioPrefs(); asioApply(); });
+  $('asioOut').addEventListener('change', (e) => { asioPrefs().out = Number(e.target.value); saveAudioPrefs(); asioApply(); if (asioPlay.on) window.api.asioSend(`play ${asioOutPair()}`); });
   $('asioPanel').addEventListener('click', () => window.api.asioSend('panel'));
 }
 
@@ -428,7 +464,7 @@ async function metroContext() {
   }
   if (!metro.gain || metro.gain.context !== metro.ctx) {
     metro.gain = metro.ctx.createGain();
-    metro.gain.connect(metro.ctx.destination);
+    metro.gain.connect(metro.ctx === ctx ? outBus : metro.ctx.destination); // never through master: not recorded
   }
   metro.gain.gain.value = m.vol;
   if (metro.ctx.state !== 'running') await metro.ctx.resume();
@@ -1223,7 +1259,11 @@ async function liveRenderOutputs() {
 function liveRenderDelay() {
   if (live.asio) {
     const a = live.asio;
-    $('audioDelay').textContent = `ASIO monitor ≈ ${(((a.inLatency + a.outLatency) / a.rate) * 1000).toFixed(1)} ms`;
+    const s = asioPlay.stats;
+    // Mixmage's own sound: its buffer in the helper and the driver's output, plus Chromium's render
+    // block (about 10 ms) that this cannot see.
+    const own = s && s.target ? ` · pads ≈ ${Math.round(((s.fill + a.outLatency) / a.rate) * 1000 + 10)} ms` : '';
+    $('audioDelay').textContent = `ASIO: inputs ≈ ${(((a.inLatency + a.outLatency) / a.rate) * 1000).toFixed(1)} ms${own}`;
     return;
   }
   const input = Math.max(0, ...[...live.opened.values()].map((d) => d.stream.getAudioTracks()[0].getSettings().latency || 0));

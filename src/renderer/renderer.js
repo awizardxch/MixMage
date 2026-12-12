@@ -635,7 +635,12 @@ limiter.attack.value = 0.002;
 limiter.release.value = 0.12;
 master.disconnect();
 master.connect(limiter);
-limiter.connect(ctx.destination);
+// Everything heard meets on outBus (the limiter's output, and the click on "Same as Mixmage"); outGate
+// silences Chromium's own output while ASIO plays outBus instead (live.js).
+const outBus = ctx.createGain();
+const outGate = ctx.createGain();
+limiter.connect(outBus);
+outBus.connect(outGate).connect(ctx.destination);
 
 function measureLevel(buffer) {
   const sr = buffer.sampleRate;

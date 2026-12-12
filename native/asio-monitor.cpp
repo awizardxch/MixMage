@@ -7,11 +7,18 @@
 //
 //   mixmage-asio.exe --list                      one JSON line: the installed ASIO drivers
 //   mixmage-asio.exe --driver "UMC ASIO Driver"  opens it; answers {"ready":...} or {"error":...}
+//       [--play PIPE]   also plays Mixmage's own sound (pads, decks, click) read from a local pipe:
+//                       packets of a 16-byte "MXL1" header (rate, frames, channels; u32 LE) and
+//                       float32 samples, interleaved, held in a short buffer that follows the drift
+//                       between Chromium's clock and the driver's
 //
 // While open it reads commands on stdin, one per line:
 //   gain <in> <out> <0..2>   how much of input <in> plays on output <out> (0-based ASIO channels)
 //   mute                     every gain to 0
 //   panel                    open the driver's control panel (buffer size and so on)
+//   play <out>               play Mixmage's sound on outputs <out>, <out>+1 (-1: off)
+//   playgain <0..2>          its level
+//   probe <0|1>              report when a click in it reaches the outputs ({"hit": wall ms})
 //   quit                     close (stdin closing does the same)
 // and reports on stdout, one JSON object per line: ready, error, reset, levels, closed.
 //
@@ -19,9 +26,12 @@
 // to build. ASIO is a trademark of Steinberg Media Technologies GmbH.
 
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <objbase.h>
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -143,6 +153,113 @@ static float current[MAXCH][MAXCH];
 static std::atomic<float> peak[MAXCH];
 static std::vector<float> inF[MAXCH];
 static DWORD mainThread = 0;
+
+// ---------- Mixmage's own sound ----------
+static const long RING = 1 << 16;                 // frames, stereo
+static float ringBuf[RING * 2];
+static std::atomic<uint64_t> ringW{0};            // written by the pipe reader
+static double ringR = 0;                          // read position: the callback's own
+static std::atomic<int> playOut{-1};
+static std::atomic<float> playGain{1.0f};
+static std::atomic<double> srcRate{48000};
+static double asioRate = 48000;
+static long outLatFrames = 0;
+static bool playing = false;
+static double playTarget = 768, playAvg = 0, playLow = 1e9;
+static long playUnder = 0, lastUnder = 0, playTick = 0;
+static std::atomic<float> repFill{0}, repTarget{0}, repLow{0};
+static std::atomic<long> repUnder{0};
+static std::atomic<bool> probeOn{false};
+static std::atomic<double> probeHit{0};
+static double probeLast = 0;
+static float playL[4096], playR[4096];
+
+static double wallMs() {
+  FILETIME ft;
+  GetSystemTimePreciseAsFileTime(&ft);
+  ULARGE_INTEGER u;
+  u.LowPart = ft.dwLowDateTime;
+  u.HighPart = ft.dwHighDateTime;
+  return (u.QuadPart - 116444736000000000ULL) / 10000.0;
+}
+
+static void readPlay(std::string name) {
+  std::vector<unsigned char> buf;
+  unsigned char tmp[32768];
+  for (;;) {
+    HANDLE h = CreateFileA(name.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { Sleep(200); continue; }
+    buf.clear();
+    DWORD got = 0;
+    while (ReadFile(h, tmp, sizeof tmp, &got, nullptr) && got) {
+      buf.insert(buf.end(), tmp, tmp + got);
+      size_t off = 0;
+      while (buf.size() - off >= 16) {
+        if (memcmp(&buf[off], "MXL1", 4)) { off = buf.size(); break; }
+        uint32_t rate, frames, ch;
+        memcpy(&rate, &buf[off + 4], 4);
+        memcpy(&frames, &buf[off + 8], 4);
+        memcpy(&ch, &buf[off + 12], 4);
+        if (!ch) { off = buf.size(); break; }
+        size_t len = 16 + (size_t)frames * ch * 4;
+        if (buf.size() - off < len) break;
+        srcRate.store(rate);
+        const unsigned char *s = &buf[off + 16];
+        uint64_t w = ringW.load(std::memory_order_relaxed);
+        for (uint32_t i = 0; i < frames; i++) {
+          float l, r;
+          memcpy(&l, s + (size_t)i * ch * 4, 4);
+          if (ch > 1) memcpy(&r, s + ((size_t)i * ch + 1) * 4, 4); else r = l;
+          size_t k = (size_t)((w + i) & (RING - 1));
+          ringBuf[k * 2] = l;
+          ringBuf[k * 2 + 1] = r;
+        }
+        ringW.store(w + frames, std::memory_order_release);
+        off += len;
+      }
+      buf.erase(buf.begin(), buf.begin() + off);
+    }
+    CloseHandle(h);
+  }
+}
+
+// Fills playL/playR with the next n frames of Mixmage's sound; false while there is none to play.
+static bool pullPlay(long n) {
+  const double w = (double)ringW.load(std::memory_order_acquire);
+  double fill = w - ringR;
+  if (fill > RING / 2) { ringR = w - playTarget; fill = playTarget; }  // fell far behind: catch up
+  if (!playing) {
+    if (fill < playTarget) return false;
+    playing = true;
+    playAvg = fill;
+  }
+  playLow = std::min(playLow, fill);
+  playAvg += (fill - playAvg) * 0.003;
+  // Steer the read speed by up to 0.3% so the buffer stays near its target: it follows the drift
+  // between Chromium's audio clock and the driver's without dropping or repeating anything.
+  const double err = (playAvg - playTarget) / playTarget;
+  const double ratio = srcRate.load() / asioRate * (1 + std::clamp(err * 0.004, -0.003, 0.003));
+  for (long i = 0; i < n; i++) {
+    if (w - ringR < 2) { playL[i] = playR[i] = 0; continue; }
+    const double fl = floor(ringR);
+    const float f = (float)(ringR - fl);
+    const uint64_t p = (uint64_t)fl;
+    const size_t a = (size_t)(p & (RING - 1)), b = (size_t)((p + 1) & (RING - 1));
+    playL[i] = ringBuf[a * 2] + (ringBuf[b * 2] - ringBuf[a * 2]) * f;
+    playR[i] = ringBuf[a * 2 + 1] + (ringBuf[b * 2 + 1] - ringBuf[a * 2 + 1]) * f;
+    ringR += ratio;
+  }
+  if (w - ringR < 2) { playing = false; playUnder++; playTarget = std::min(4800.0, playTarget + 128); }  // ran dry: more margin
+  // Once a second: a steady second with room to spare gives margin back.
+  if ((playTick += n) >= (long)asioRate) {
+    if (playUnder == lastUnder && playLow > 256) playTarget = std::max(256.0, playTarget - std::min(128.0, (playLow - 160) / 2));
+    lastUnder = playUnder;
+    repFill.store((float)playAvg); repTarget.store((float)playTarget); repLow.store((float)playLow); repUnder.store(playUnder);
+    playTick = 0;
+    playLow = 1e9;
+  }
+  return true;
+}
 static const UINT WM_PANEL = WM_APP + 1, WM_RESET = WM_APP + 2;
 
 static float readSample(ASIOSampleType t, const void *b, long i) {
@@ -179,6 +296,17 @@ static void writeSample(ASIOSampleType t, void *b, long i, float v) {
 
 static void bufferSwitch(long idx, ASIOBool) {
   const long n = bufSize;
+  const int po = playOut.load(std::memory_order_relaxed);
+  const bool havePlay = po >= 0 && pullPlay(n);
+  const float pg = playGain.load(std::memory_order_relaxed);
+  if (havePlay && probeOn.load(std::memory_order_relaxed)) {
+    const double now = wallMs();
+    for (long i = 0; i < n; i++) if (fabsf(playL[i]) > 0.5f && now - probeLast > 200) {
+      probeLast = now;
+      probeHit.store(now + (i + outLatFrames) * 1000.0 / asioRate);
+      break;
+    }
+  }
   const float step = 1.0f / n;
   for (long c = 0; c < nIn; c++) {
     const void *src = bufs[c].buffers[idx];
@@ -203,6 +331,7 @@ static void bufferSwitch(long idx, ASIOBool) {
     for (long i = 0; i < n; i++) {
       float acc = 0;
       if (any) for (long c = 0; c < nIn; c++) if (g0[c] != 0 || dg[c] != 0) acc += inF[c][i] * (g0[c] + dg[c] * i);
+      if (havePlay && (o == po || o == po + 1)) acc += (o == po ? playL[i] : playR[i]) * pg;
       writeSample(t, dst, i, acc);
     }
   }
@@ -266,6 +395,7 @@ static bool openDriver(const DriverEntry &d, HWND hwnd, long wantBuffer) {
   drv->getBufferSize(&mn, &mx, &pref, &gran);
   bufSize = pref;
   if (wantBuffer > 0) bufSize = wantBuffer < mn ? mn : wantBuffer > mx ? mx : wantBuffer;
+  if (bufSize > 4096) bufSize = 4096;
   ASIOSampleRate rate = 0;
   drv->getSampleRate(&rate);
   bufs.assign(nIn + nOut, ASIOBufferInfo());
@@ -294,6 +424,9 @@ static bool openDriver(const DriverEntry &d, HWND hwnd, long wantBuffer) {
   }
   long inLat = 0, outLat = 0;
   drv->getLatencies(&inLat, &outLat);
+  asioRate = rate > 0 ? rate : 48000;
+  outLatFrames = outLat;
+  playing = false;
   postOutputReady = drv->outputReady() == ASE_OK;
   if (drv->start() != ASE_OK) {
     closeDriver();
@@ -314,6 +447,12 @@ static void readCommands() {
     float g;
     if (sscanf(line, "gain %d %d %f", &i, &o, &g) == 3) {
       if (i >= 0 && i < MAXCH && o >= 0 && o < MAXCH) target[i][o].store(g < 0 ? 0 : g > 2 ? 2 : g);
+    } else if (sscanf(line, "playgain %f", &g) == 1) {
+      playGain.store(g < 0 ? 0 : g > 2 ? 2 : g);
+    } else if (sscanf(line, "play %d", &i) == 1) {
+      playOut.store(i);
+    } else if (sscanf(line, "probe %d", &i) == 1) {
+      probeOn.store(i != 0);
     } else if (!strncmp(line, "mute", 4)) {
       for (auto &r : target) for (auto &x : r) x.store(0);
     } else if (!strncmp(line, "panel", 5)) {
@@ -328,7 +467,7 @@ static void readCommands() {
 int main(int argc, char **argv) {
   InitializeCriticalSection(&outLock);
   CoInitialize(nullptr);
-  std::string want;
+  std::string want, playPipe;
   long wantBuffer = 0;
   for (int a = 1; a < argc; a++) {
     if (!strcmp(argv[a], "--list")) {
@@ -340,6 +479,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[a], "--driver") && a + 1 < argc) want = argv[++a];
     else if (!strcmp(argv[a], "--buffer") && a + 1 < argc) wantBuffer = atol(argv[++a]);
+    else if (!strcmp(argv[a], "--play") && a + 1 < argc) playPipe = argv[++a];
   }
   if (want.empty()) { emit("{\"error\":\"usage: mixmage-asio --list | --driver NAME [--buffer N]\"}"); return 1; }
   const DriverEntry *pick = nullptr;
@@ -358,6 +498,8 @@ int main(int argc, char **argv) {
   PeekMessage(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // makes this thread's message queue
   if (!openDriver(*pick, hwnd, wantBuffer)) return 2;
   std::thread(readCommands).detach();
+  if (!playPipe.empty()) std::thread(readPlay, playPipe).detach();
+  double lastHit = 0;
   SetTimer(nullptr, 1, 100, nullptr);
   while (GetMessage(&msg, nullptr, 0, 0) > 0) {
     if (msg.message == WM_PANEL && drv) drv->controlPanel();
@@ -369,7 +511,11 @@ int main(int argc, char **argv) {
     } else if (msg.message == WM_TIMER && drv) {
       std::string s = "{\"levels\":[";
       for (long c = 0; c < nIn; c++) { char b[16]; snprintf(b, sizeof b, "%s%.3f", c ? "," : "", peak[c].exchange(0)); s += b; }
-      emit(s + "]}");
+      char pb[160];
+      snprintf(pb, sizeof pb, "],\"play\":{\"fill\":%.0f,\"target\":%.0f,\"low\":%.0f,\"under\":%ld}}", repFill.load(), repTarget.load(), repLow.load() > 1e8 ? 0.0f : repLow.load(), repUnder.load());
+      emit(s + pb);
+      const double h = probeHit.load();
+      if (h != lastHit) { lastHit = h; char hb[64]; snprintf(hb, sizeof hb, "{\"hit\":%.1f}", h); emit(hb); }
     }
     TranslateMessage(&msg);
     DispatchMessage(&msg);

@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('api', {
   asioStop: () => ipcRenderer.invoke('asio:stop'),
   onAsio: (cb) => ipcRenderer.on('asio', (_e, m) => cb(m)),
   linkSend: (buf, rate) => ipcRenderer.send('link:pcm', buf, rate),
+  asioPcm: (buf, rate) => ipcRenderer.send('asio:pcm', buf, rate),
   onLink: (cb) => ipcRenderer.on('link', (_e, m) => cb(m)),
   linkState: () => ipcRenderer.invoke('link:state'),
   linkPipe: () => ipcRenderer.invoke('link:pipe'),

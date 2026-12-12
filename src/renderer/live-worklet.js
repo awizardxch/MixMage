@@ -41,13 +41,15 @@ class MixmageTap extends AudioWorkletProcessor {
 }
 registerProcessor('mixmage-tap', MixmageTap);
 
-// The direct link to XCaster: the mix, interleaved stereo, posted in 256-frame blocks straight from the
-// audio thread while a link client is connected ({ on }); the main process writes them to the pipe.
+// Sends the mix, interleaved stereo, in blocks (256 frames by default) straight from the audio thread
+// while on ({ on }); the main process writes them to a pipe. Used for the XCaster link, and in 128-frame
+// blocks for playing Mixmage through the ASIO driver.
 class MixmageSend extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
     this.on = false;
-    this.buf = new Float32Array(512);
+    this.block = (options && options.processorOptions && options.processorOptions.block) || 256;
+    this.buf = new Float32Array(this.block * 2);
     this.n = 0;
     this.port.onmessage = (e) => { this.on = !!e.data.on; this.n = 0; };
   }
@@ -61,9 +63,9 @@ class MixmageSend extends AudioWorkletProcessor {
     for (let i = 0; i < len; i++) {
       this.buf[this.n * 2] = L ? L[i] : 0;
       this.buf[this.n * 2 + 1] = R ? R[i] : 0;
-      if (++this.n === 256) {
+      if (++this.n === this.block) {
         this.port.postMessage(this.buf, [this.buf.buffer]);
-        this.buf = new Float32Array(512);
+        this.buf = new Float32Array(this.block * 2);
         this.n = 0;
       }
     }

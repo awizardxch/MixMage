@@ -485,7 +485,11 @@ function registerIpc() {
   ipcMain.handle('link:state', () => ({ clients: linkClients.size }));
   ipcMain.handle('asio:list', () => asioList());
   ipcMain.handle('asio:start', (e, opts) => asioStart(e.sender, opts || {}));
-  ipcMain.handle('asio:send', (_e, line) => { if (asio && /^(gain \d+ \d+ [\d.]+|mute|panel)$/.test(line)) asio.stdin.write(`${line}\n`); });
+  ipcMain.handle('asio:send', (_e, line) => { if (asio && /^(gain \d+ \d+ [\d.]+|mute|panel|play -?\d+|playgain [\d.]+|probe [01])$/.test(line)) asio.stdin.write(`${line}\n`); });
+  ipcMain.on('asio:pcm', (_e, buf, rate) => {
+    const s = asioPlayPipe.sock;
+    if (s && buf && s.writableLength < 1 << 18) s.write(mxlPacket(buf, rate));
+  });
   ipcMain.handle('asio:stop', () => asioStop());
   ipcMain.handle('clip:cut', guard((_e, opts) => cutClip(opts)));
   ipcMain.handle('source:hits', (_e, opts) => findHits(opts));
@@ -602,11 +606,30 @@ function asioStop() {
   setTimeout(() => { try { c.kill(); } catch {} }, 2000);
 }
 
+// Mixmage's own sound for the helper to play (ASIO playback): a pipe it connects to, same packets as
+// the XCaster link.
+const asioPlayPipe = { server: null, sock: null, name: `\\\\.\\pipe\\mixmage-asio-play-${process.pid}` };
+function asioPlayServe() {
+  if (!asioPlayPipe.server) {
+    asioPlayPipe.server = net.createServer((sock) => {
+      if (asioPlayPipe.sock) asioPlayPipe.sock.destroy();
+      asioPlayPipe.sock = sock;
+      sock.setNoDelay(true);
+      const drop = () => { if (asioPlayPipe.sock === sock) asioPlayPipe.sock = null; };
+      sock.on('close', drop);
+      sock.on('error', drop);
+    });
+    asioPlayPipe.server.on('error', (e) => console.warn('ASIO play pipe:', e.message));
+    asioPlayPipe.server.listen(asioPlayPipe.name);
+  }
+  return asioPlayPipe.name;
+}
+
 function asioStart(sender, { driver, buffer }) {
   asioStop();
   if (!fs.existsSync(asioExe)) return Promise.resolve({ error: 'The ASIO helper is missing (npm run asio builds it).' });
   return new Promise((resolve) => {
-    const c = spawn(asioExe, ['--driver', String(driver), '--buffer', String(Number(buffer) || 64)], { windowsHide: true });
+    const c = spawn(asioExe, ['--driver', String(driver), '--buffer', String(Number(buffer) || 64), '--play', asioPlayServe()], { windowsHide: true });
     asio = c;
     let settled = false;
     const settle = (m) => { if (!settled) { settled = true; resolve(m); } };
@@ -659,15 +682,19 @@ function linkListen() {
   linkServer.listen(LINK_PIPE);
 }
 
-function linkSend(buf, rate) {
-  if (!linkClients.size || !buf) return;
+function mxlPacket(buf, rate) {
   const body = Buffer.from(buf);
   const head = Buffer.alloc(16);
   head.write('MXL1', 0, 'ascii');
   head.writeUInt32LE(rate >>> 0, 4);
   head.writeUInt32LE(body.length / 8, 8);
   head.writeUInt32LE(2, 12);
-  const pkt = Buffer.concat([head, body]);
+  return Buffer.concat([head, body]);
+}
+
+function linkSend(buf, rate) {
+  if (!linkClients.size || !buf) return;
+  const pkt = mxlPacket(buf, rate);
   // A client that stops reading is skipped rather than buffered without end.
   for (const s of linkClients) if (s.writableLength < 1 << 20) s.write(pkt);
 }
