@@ -546,7 +546,9 @@ async function liveSelectTake(id) {
   liveRenderTakes();
   liveRenderGrid();
   liveDraw();
-  if (live.take && !live.take.source.grid) liveFindGrid(live.take.source);
+  // Tracked grids from before bar 1 followed the first note (v2) are found again.
+  const sg = live.take && live.take.source.grid;
+  if (live.take && (!sg || (sg.auto && sg.v !== 2))) { if (sg) live.take.source.grid = null; liveFindGrid(live.take.source); }
 }
 
 const liveRange = () => {
@@ -618,6 +620,37 @@ function nearestIndex(list, t) {
   return best;
 }
 
+// When the playing starts: the first 10 ms window clearly above the take's noise floor.
+function firstOnset(buffer) {
+  const sr = buffer.sampleRate;
+  const w = Math.max(1, Math.round(sr * 0.01));
+  const chans = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
+  const rms = [];
+  for (let i = 0; i + w <= buffer.length; i += w) {
+    let s = 0;
+    for (const c of chans) for (let k = i; k < i + w; k++) s += c[k] * c[k];
+    rms.push(Math.sqrt(s / (w * chans.length)));
+  }
+  if (!rms.length) return 0;
+  const sorted = [...rms].sort((a, b) => a - b);
+  const floor = sorted[Math.floor(sorted.length * 0.1)];
+  const thr = Math.max(floor * 8, sorted[sorted.length - 1] * 0.12);
+  const k = rms.findIndex((v) => v > thr);
+  return k < 0 ? 0 : (k * w) / sr;
+}
+
+// Bar 1 of a take is the beat its playing starts on (a take is played from its own top; a pickup is
+// one click of Bar 1 ▶ away). The song tracker's own downbeat guess reads chord changes and kicks,
+// and on a lone instrument after a silent lead-in it can land a beat into the silence.
+function barOneAtFirstNote(g, buffer) {
+  if (!buffer || g.beats.length < 2) return g;
+  const on = firstOnset(buffer);
+  const i = nearestIndex(g.beats, on);
+  const period = 60 / gridBpm(g);
+  if (i >= 0 && Math.abs(g.beats[i] - on) < 0.4 * period) g.first = i;
+  return g;
+}
+
 async function liveFindGrid(source) {
   if (gridJobs.has(source.id)) return gridJobs.get(source.id);
   const job = (async () => {
@@ -626,10 +659,11 @@ async function liveFindGrid(source) {
     const dur = source.duration || (live.take && live.take.source === source ? live.take.buffer.duration : 0);
     const est = await window.api.bpm({ file, duration: dur }).catch(() => null);
     const tr = await window.api.beats({ file, bpm: est || 120 }).catch(() => null);
+    const buffer = live.take && live.take.source === source ? live.take.buffer : null;
     if (tr && tr.beats.length >= 4) {
       const { beats, added } = extendBeats(tr.beats, dur);
-      source.grid = { beats, first: tr.downbeat + added, perBar: 4, bpm: tr.bpm, auto: true };
-    } else if (est) source.grid = gridFixed(est, 0, 4, dur);
+      source.grid = barOneAtFirstNote({ beats, first: tr.downbeat + added, perBar: 4, bpm: tr.bpm, auto: true, v: 2 }, buffer);
+    } else if (est) source.grid = gridFixed(est, buffer ? firstOnset(buffer) : 0, 4, dur);
     else source.grid = null;
     if (source.grid) { source.bpm = gridBpm(source.grid); source.bpmChecked = true; }
     save();
@@ -1210,6 +1244,16 @@ window.__smokeLive = async () => {
     const shifted = live.take.source.grid.first - first0;
     liveDraw();
     out.grid = g && { bpm: +bpm0.toFixed(1), bars: bars.filter((b) => b.n >= 1).length, bar1: one && one.t, sel: [+live.sel.a.toFixed(2), +live.sel.b.toFixed(2)], fitBars, doubled: +doubled.toFixed(1), halved: +halved.toFixed(1), shifted, saved: !!state.sources.find((s) => s.id === live.take.source.id).grid };
+    // Unaccented clicks at 140 BPM after 1.3 s of silence: bar 1 must be the first note, not the silence.
+    {
+      const n2 = sr * 12;
+      const S = new Float32Array(n2);
+      for (let t0 = 1.3; t0 < 11.5; t0 += 60 / 140) for (let i = 0; i < sr * 0.12; i++) S[Math.floor(t0 * sr) + i] += 0.6 * Math.sin(2 * Math.PI * 440 * (i / sr)) * Math.exp(-(i / sr) * 30);
+      await liveSaveTake([S], 'Lead-in · take');
+      const g2 = await liveFindGrid(live.take.source);
+      const b1 = g2 && gridBars(g2).find((b) => b.n === 1);
+      out.leadIn = { bpm: g2 && +gridBpm(g2).toFixed(1), bar1: b1 && +b1.t.toFixed(3) };
+    }
   }
   // Metronome: a take recorded to a 120 BPM click with a 1-bar count-in gets its grid from the click.
   {
@@ -1227,9 +1271,10 @@ window.__smokeLive = async () => {
     out.metro = { counting, afterCount, clickedBeforeBar1, stopped: !metro.running, click: !!(g && g.click), bpm: g && +gridBpm(g).toFixed(2), bar1: one && +one.t.toFixed(3), seconds: +live.take.buffer.duration.toFixed(2) };
     m.mode = 'off';
   }
-  // Tidy up: delete the four takes.
+  // Tidy up: delete the five takes.
   const realConfirm = window.confirm;
   window.confirm = () => true;
+  await liveDeleteTake();
   await liveDeleteTake();
   await liveDeleteTake();
   await liveDeleteTake();

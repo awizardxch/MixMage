@@ -683,6 +683,7 @@ function createWindow() {
           || !(lv.chopped > 0) || lv.takesLeft !== 0
           || !lv.grid || Math.abs(lv.grid.bpm - 120) > 1 || lv.grid.bars < 6 || !lv.grid.fitBars || Math.abs(lv.grid.doubled - 240) > 2
           || Math.abs(lv.grid.halved - 120) > 1 || lv.grid.shifted !== 1 || !lv.grid.saved
+          || !lv.leadIn || Math.abs(lv.leadIn.bpm - 140) > 1 || !(Math.abs(lv.leadIn.bar1 - 1.3) < 0.04)
           || !lv.metro || !/Count-in/.test(lv.metro.counting) || !/Stop/.test(lv.metro.afterCount) || !lv.metro.clickedBeforeBar1
           || !lv.metro.stopped || !lv.metro.click || Math.abs(lv.metro.bpm - 120) > 0.01 || !(lv.metro.bar1 > 2.1 && lv.metro.bar1 < 2.5)) errors++;
         // Right-click in the URL box: an editable context menu with Paste (built, not shown, in smoke runs).
