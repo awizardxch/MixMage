@@ -659,7 +659,7 @@ function createWindow() {
         // Live tab, on Chromium's fake microphone: record 1.5 s, crop 0.8 s, loop it on a pad and the keys, chop, delete.
         const lv = await win.webContents.executeJavaScript('window.__smokeLive()');
         console.log('SMOKE_LIVE', JSON.stringify(lv));
-        if (!lv.devices || !lv.recording || !lv.take || !lv.take.added || !lv.take.selected || !(lv.take.seconds > 1.2 && lv.take.seconds < 2.2)
+        if (!lv.devices || !lv.recording || lv.audio.buffer !== 'low' || !(lv.audio.outputs > 1) || !lv.recOnly || !lv.take || !lv.take.added || !lv.take.selected || !(lv.take.seconds > 1.2 && lv.take.seconds < 2.2)
           || !(Math.abs(lv.take.decoded - lv.take.seconds) < 0.05) || !(Math.abs(lv.crop - 0.8) < 0.03) || !lv.previewLooping
           || !lv.pad || lv.pad.mode !== 'loop' || !(Math.abs(lv.pad.seconds - 0.8) < 0.05) || !lv.pad.keys || !lv.notePlays
           || !(lv.chopped > 0) || lv.takesLeft !== 0) errors++;

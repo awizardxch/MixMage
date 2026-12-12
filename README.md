@@ -32,7 +32,10 @@ It is the digital, AI-era take on 1980s turntable mixing and sampling.
   arm, name, pair and side, level meter, monitor). Armed inputs record together, each to its own take,
   a 24-bit WAV kept in the library with a moving-waveform video. Drag across a take to crop or loop it,
   fit the loop to whole beats, then send it to a pad, to the keys (pitched by semitone), or chop it
-  across the page. A controller button can be learned to start and stop takes. Chromium opens two
+  across the page. A controller button can be learned to start and stop takes. Monitor per input:
+  Speakers (heard through Mixmage, with Windows' audio delay) or Rec only (into Record output
+  unheard, for playing over the interface's zero-delay direct monitor). The Output picker and
+  Buffer setting (lowest delay by default) apply to all of Mixmage's sound. Chromium opens two
   channels per device, so a 4-input interface such as the UMC404HD is used as its "IN 1-2" and
   "IN 3-4" endpoints.
 - **Recording.** Record pads into a deck, or record the final output with titles to MP4.

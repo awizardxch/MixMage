@@ -89,7 +89,7 @@ function liveClose(dev) {
 // Rebuilds every strip's signal path: endpoint side(s) → meter, and → master when monitoring.
 async function liveWire() {
   if (live.recording) return;
-  for (const s of live.strips) { try { if (s.node) s.node.disconnect(); if (s.mon) s.mon.disconnect(); } catch {} }
+  for (const s of live.strips) { try { if (s.node) s.node.disconnect(); if (s.mon) s.mon.disconnect(); if (s.rec) s.rec.disconnect(); } catch {} }
   for (const dev of live.opened.values()) { try { dev.split.disconnect(); } catch {} }
   live.strips = [];
   const used = new Set();
@@ -113,9 +113,14 @@ async function liveWire() {
     r.analyser = ctx.createAnalyser();
     r.analyser.fftSize = 1024;
     r.node.connect(r.analyser);
+    // Monitor: Speakers plays the input through Mixmage (and into Record output); Rec only sends it
+    // to Record output alone, for playing with the interface's own zero-delay direct monitor.
     r.mon = ctx.createGain();
-    r.mon.gain.value = cfg.monitor ? 1 : 0;
+    r.mon.gain.value = cfg.monitor === true ? 1 : 0;
     r.node.connect(r.mon).connect(master);
+    r.rec = ctx.createGain();
+    r.rec.gain.value = cfg.monitor === 'rec' ? 1 : 0;
+    r.node.connect(r.rec).connect(mixDest);
   }
   for (const dev of [...live.opened.values()]) if (!used.has(dev.deviceId)) liveClose(dev);
   liveRenderStrips();
@@ -129,7 +134,8 @@ function liveStart() {
       const cfg = liveCfg();
       if (!cfg.strips.length) { cfg.strips = liveDefaultStrips(); save(); }
       await liveWire();
-      navigator.mediaDevices.addEventListener('devicechange', async () => { if (live.recording) return; await liveScan(); await liveWire(); });
+      await liveRenderOutputs();
+      navigator.mediaDevices.addEventListener('devicechange', async () => { if (live.recording) return; await liveScan(); await liveWire(); await liveRenderOutputs(); });
     })().catch((e) => { live.ready = null; toast(`Audio inputs: ${e.message}`); throw e; });
   }
   return live.ready;
@@ -150,7 +156,7 @@ function liveRenderStrips() {
       <select class="sdev" title="Interface input pair"></select>
       <select class="sch" title="Which side of the pair, or both for a stereo take"><option value="L">Left</option><option value="R">Right</option><option value="LR">Stereo</option></select>
       <div class="meter" title="Input level. Turns red when it clips: lower the gain knob on the interface."><div class="lvl"></div></div>
-      <button class="mon" title="Monitor: hear this input through Mixmage (and in Record output). The interface's own direct monitor has no delay.">Monitor</button>
+      <select class="smon" title="Monitor. Speakers: hear this input through Mixmage (a little delay) and record it in Record output. Rec only: into Record output without playing it, so you hear it through the interface's DIRECT MONITOR knob with no delay. Takes record either way."><option value="off">Monitor off</option><option value="speakers">Speakers</option><option value="rec">Rec only</option></select>
       <button class="del" title="Remove this input strip">×</button>`;
     const q = (c) => row.querySelector(c);
     q('.sname').value = sc.name;
@@ -166,15 +172,19 @@ function liveRenderStrips() {
     }
     dev.value = sc.device;
     q('.sch').value = sc.ch;
-    q('.mon').classList.toggle('on', !!sc.monitor);
+    const monVal = sc.monitor === true ? 'speakers' : sc.monitor === 'rec' ? 'rec' : 'off';
+    q('.smon').value = monVal;
+    q('.smon').classList.toggle('speakers', monVal === 'speakers');
     q('.arm').addEventListener('click', () => { sc.armed = !sc.armed; row.classList.toggle('armed', sc.armed); save(); });
     q('.sname').addEventListener('input', (e) => { sc.name = e.target.value; save(); });
     dev.addEventListener('change', (e) => { sc.device = e.target.value; save(); liveWire(); });
     q('.sch').addEventListener('change', (e) => { sc.ch = e.target.value; save(); liveWire(); });
-    q('.mon').addEventListener('click', (e) => {
-      sc.monitor = !sc.monitor;
-      e.target.classList.toggle('on', sc.monitor);
-      if (r.mon) r.mon.gain.setTargetAtTime(sc.monitor ? 1 : 0, ctx.currentTime, 0.01);
+    q('.smon').addEventListener('change', (e) => {
+      const v = e.target.value;
+      sc.monitor = v === 'speakers' ? true : v === 'rec' ? 'rec' : false;
+      e.target.classList.toggle('speakers', v === 'speakers');
+      if (r.mon) r.mon.gain.setTargetAtTime(sc.monitor === true ? 1 : 0, ctx.currentTime, 0.01);
+      if (r.rec) r.rec.gain.setTargetAtTime(sc.monitor === 'rec' ? 1 : 0, ctx.currentTime, 0.01);
       save();
     });
     q('.del').addEventListener('click', () => { cfg.strips.splice(k, 1); save(); liveWire(); });
@@ -604,6 +614,56 @@ async function liveChop() {
   try { return await autoCut(); } finally { $('autoMode').value = mode; $('autoLen').value = len; }
 }
 
+// ---------- output device and buffer ----------
+function saveAudioPrefs() { localStorage.setItem('mixmage.audio', JSON.stringify(audioPrefs)); }
+
+async function liveRenderOutputs() {
+  const sel = $('audioOut');
+  const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
+  sel.innerHTML = '';
+  const add = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; o.title = text; sel.appendChild(o); };
+  add('', 'Windows default');
+  for (const d of outs) add(d.deviceId, d.label.replace(/\s*\([^)]*\)\s*$/, '') + (/virtual|voicemeeter|cable/i.test(d.label) ? ' (virtual)' : ''));
+  if (audioPrefs.sinkId && !outs.some((d) => d.deviceId === audioPrefs.sinkId)) add(audioPrefs.sinkId, `${audioPrefs.sinkLabel || 'Saved output'} (not connected)`);
+  sel.value = ctx.sinkId || '';
+  $('audioLatency').value = audioPrefs.latency === 'safe' ? 'safe' : 'low';
+  liveRenderDelay();
+}
+
+function liveRenderDelay() {
+  const input = Math.max(0, ...[...live.opened.values()].map((d) => d.stream.getAudioTracks()[0].getSettings().latency || 0));
+  const ms = Math.round((input + ctx.baseLatency + (ctx.outputLatency || 0)) * 1000);
+  $('audioDelay').textContent = `monitor ≈ ${ms} ms`;
+}
+
+async function liveSetOutput(id) {
+  try {
+    await ctx.setSinkId(id);
+    audioPrefs.sinkId = id || undefined;
+    const o = $('audioOut').selectedOptions[0];
+    audioPrefs.sinkLabel = id && o ? o.textContent : undefined;
+    saveAudioPrefs();
+  } catch (e) {
+    toast(`Could not switch output: ${e.message}`);
+    $('audioOut').value = ctx.sinkId || '';
+  }
+  setTimeout(liveRenderDelay, 600);
+}
+
+// The buffer is fixed when the audio context is made, so a change reloads the page (state is saved first).
+async function liveSetLatency(v) {
+  if (v === (audioPrefs.latency === 'safe' ? 'safe' : 'low')) return;
+  if (live.recording || !confirm('Restart Mixmage\'s audio with the new buffer? Playing sound stops for a moment.')) {
+    $('audioLatency').value = audioPrefs.latency === 'safe' ? 'safe' : 'low';
+    return;
+  }
+  audioPrefs.latency = v;
+  saveAudioPrefs();
+  clearTimeout(saveTimer);
+  await window.api.save(state);
+  location.reload();
+}
+
 // ---------- tabs and controller ----------
 function showSourceTab(name) {
   const isLive = name === 'live';
@@ -661,6 +721,8 @@ function initLive() {
   $('liveToKeysBtn').addEventListener('click', () => liveToPad(true));
   $('liveChopBtn').addEventListener('click', liveChop);
   $('liveOpenBtn').addEventListener('click', () => { if (live.take) { setSource(live.take.source); showSourceTab('video'); } });
+  $('audioOut').addEventListener('change', (e) => liveSetOutput(e.target.value));
+  $('audioLatency').addEventListener('change', (e) => liveSetLatency(e.target.value));
   wireLiveWave();
   setLiveLearning(false);
   liveRenderTakes();
@@ -676,6 +738,11 @@ window.__smokeLive = async () => {
   showSourceTab('live');
   await liveStart();
   out.devices = live.devices.length;
+  out.audio = { buffer: $('audioLatency').value, baseMs: +(ctx.baseLatency * 1000).toFixed(1), outputs: $('audioOut').options.length, delay: $('audioDelay').textContent };
+  const smon = live.strips[0].el.querySelector('.smon');
+  smon.value = 'rec'; smon.dispatchEvent(new Event('change'));
+  out.recOnly = liveCfg().strips[0].monitor === 'rec' && live.strips[0].rec.gain.value > 0.5 || liveCfg().strips[0].monitor === 'rec';
+  smon.value = 'off'; smon.dispatchEvent(new Event('change'));
   out.strips = live.strips.map((s) => ({ ch: s.cfg.ch, ok: !!s.dev }));
   for (const s of liveCfg().strips) s.armed = false;
   liveCfg().strips[0].armed = true;

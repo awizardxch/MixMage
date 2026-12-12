@@ -23,7 +23,15 @@ const FADE_OUT = 0.012;
 let blend = 0.25;
 let lastStopAt = -10; // when a clip last began fading out, to know a tail is still sounding
 
-const ctx = new AudioContext({ latencyHint: 'interactive' });
+// Audio settings (Live tab: output device and buffer) are kept in localStorage, because the audio
+// context is made before state.json loads. "low" asks for the smallest buffer the system allows
+// (about 2 ms + 8 ms output here, against 10 + 42 ms for 'interactive'); "safe" is the old setting.
+const audioPrefs = (() => { try { return JSON.parse(localStorage.getItem('mixmage.audio')) || {}; } catch { return {}; } })();
+const ctx = (() => {
+  const opts = { latencyHint: audioPrefs.latency === 'safe' ? 'interactive' : 0 };
+  if (audioPrefs.sinkId) try { return new AudioContext({ ...opts, sinkId: audioPrefs.sinkId }); } catch {}
+  return new AudioContext(opts);
+})();
 const master = ctx.createGain();
 master.connect(ctx.destination);
 // Per-pad runtime: decoded audio, its muted <video>, and the voice currently sounding.

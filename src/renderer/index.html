@@ -76,6 +76,11 @@
           <button id="liveAddStrip" title="Add another input strip">+ Input</button>
           <button id="liveRescan" title="Look for audio inputs again">↻</button>
         </div>
+        <div class="row" id="audioRow">
+          <label class="hint" title="Where Mixmage plays (pads, decks, video, monitoring). Pick the interface's own outputs: a virtual device such as SteelSeries Sonar or VoiceMeeter adds its own delay.">Output <select id="audioOut"></select></label>
+          <label class="hint" title="Audio buffer. Lowest delay suits playing live; pick Safe if you hear crackles. Changing it restarts Mixmage's audio.">Buffer <select id="audioLatency"><option value="low">Lowest delay</option><option value="safe">Safe (more delay)</option></select></label>
+          <span id="audioDelay" class="mono hint" title="Input to speakers through Mixmage, as Windows reports it. The interface's direct monitor has none."></span>
+        </div>
         <div id="liveStrips"></div>
         <div class="row">
           <select id="liveTakes" title="Your takes, newest first"></select>

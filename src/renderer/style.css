@@ -161,5 +161,10 @@ body.liveRec #sourcePanel { border-color: #ff3b4e; }
 .strip .lvl { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, var(--ok) 0 70%, #e8c547 70% 90%, #ff3b4e 90%); background-size: 120px 100%; }
 .strip.clip .meter { border-color: #ff3b4e; box-shadow: 0 0 6px #ff3b4e; }
 #liveTakes { flex: 1; }
+#audioRow label { flex: 1; min-width: 0; }
+#audioRow select { flex: 1; min-width: 0; padding: 4px 7px; }
+#audioRow #audioLatency { flex: none; }
+.strip .smon { flex: none; padding: 4px 7px; }
+.strip .smon.speakers { border-color: var(--accent); color: var(--text); }
 #liveTakeName { width: 170px; }
 #liveWave { width: 100%; height: 90px; flex: none; background: #0c0d10; border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; display: block; }
