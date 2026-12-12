@@ -49,6 +49,19 @@ npm start
 
 Your library lives in `Videos/Video Sampler` (the app's original name).
 
+### Building the Windows app
+
+```
+npm run dist    # dist/Mixmage-Setup-<version>.exe, plus dist/win-unpacked/Mixmage.exe
+```
+
+The installer is per-user (no admin), installs to `%LOCALAPPDATA%\Programs\Mixmage`, and adds Start
+menu and desktop shortcuts. ffmpeg and `src/beats.js` are unpacked beside the asar archive, and
+yt-dlp ships in `resources/bin`. The installed app uses the same library and settings as `npm start`.
+YouTube fetching still needs Node.js on the PATH (yt-dlp uses it as its JavaScript runtime).
+`npm run icon` redraws `build/icon.png`. Smoke-test a build with
+`SMOKE_SRC=<synthetic mp4> dist/win-unpacked/Mixmage.exe --smoke`.
+
 ## Analysis tools
 
 These measure a mix when you cannot listen to it, so a script or an agent can check its own work.

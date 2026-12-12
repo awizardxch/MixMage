@@ -9,12 +9,57 @@
     "start": "electron .",
     "setup": "node scripts/setup.js",
     "postinstall": "node scripts/setup.js",
-    "smoke": "electron . --smoke"
+    "smoke": "electron . --smoke",
+    "dist": "electron-builder --win",
+    "icon": "electron scripts/make-icon.js"
   },
   "dependencies": {
     "ffmpeg-static": "^5.2.0"
   },
   "devDependencies": {
-    "electron": "^33.0.0"
+    "electron": "^33.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "aWizard",
+  "build": {
+    "appId": "dev.awizard.mixmage",
+    "productName": "Mixmage",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**",
+      "src/beats.js"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": [
+          "yt-dlp.exe"
+        ]
+      }
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Mixmage",
+      "artifactName": "Mixmage-Setup-${version}.${ext}"
+    }
   }
 }

@@ -9,8 +9,12 @@ const { pathToFileURL } = require('url');
 // READONLY_LIBRARY=1 gives the same read-only view of the real library to a SMOKE_JS probe script.
 const DEMO = !!process.env.DEMO_JS || !!process.env.READONLY_LIBRARY;
 const SMOKE = process.argv.includes('--smoke') || DEMO;
-const ffmpegPath = require('ffmpeg-static');
-const ytdlpLocal = path.join(__dirname, '..', 'bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+// In the installed app, ffmpeg and beats.js sit beside the asar archive (asarUnpack: a program or a
+// worker cannot run from inside it) and yt-dlp is in resources/bin (extraResources); see package.json.
+const unpacked = (p) => p.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+const ffmpegPath = unpacked(require('ffmpeg-static'));
+const binDir = app.isPackaged ? path.join(process.resourcesPath, 'bin') : path.join(__dirname, '..', 'bin');
+const ytdlpLocal = path.join(binDir, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
 const ytdlpPath = () => (fs.existsSync(ytdlpLocal) ? ytdlpLocal : 'yt-dlp');
 // YouTube needs a JavaScript runtime to unlock formats; without one yt-dlp reports videos as "not available".
 // yt-dlp only looks for deno by default, so point it at the Node that is already installed.
@@ -154,7 +158,7 @@ function mediaBeats({ file, bpm }) {
         const w = new Worker(`const { parentPort, workerData } = require('worker_threads');
           const { trackBeats } = require(workerData.mod);
           parentPort.postMessage(trackBeats(new Int16Array(workerData.pcm), workerData.bpm));`,
-        { eval: true, workerData: { mod: path.join(__dirname, 'beats.js'), pcm: pcm.buffer, bpm: bpm || 120 } });
+        { eval: true, workerData: { mod: unpacked(path.join(__dirname, 'beats.js')), pcm: pcm.buffer, bpm: bpm || 120 } });
         w.once('message', resolve);
         w.once('error', reject);
       });

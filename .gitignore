@@ -7,3 +7,5 @@ demo/
 .venv-whisper/
 # local stem splitting for acapellas (demucs)
 .venv-demucs/
+# electron-builder output (npm run dist)
+dist/
