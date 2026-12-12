@@ -1355,8 +1355,235 @@
     };
   }
 
+  // ---------- 🪄: posts for the main @aWizardxch account ----------
+  // "Fun, active, our songs with fun videos", about 30 s (the attention span) and a 50 s cut. One
+  // song, "Forge It, Form It" (folder 2672), as recorded, to its own end (the MP3 ends at 90.0 s;
+  // the WAV has a longer tail but the same beats). 104 BPM: one lyric line per bar. Bars are song
+  // bars from its Demucs drum stem (beats.js numbering: bar 0 at 2.28 s). Picture is forge sparks,
+  // fireworks and slow-motion magic (cardistry, fire poi) mixed with people having fun (pool and
+  // water-balloon splashes, confetti, festival and street dancing). Emojis only on screen.
+  // Out by eye (three-frame sheets): titles, end cards, subscribe and QR cards, a studio name on a
+  // window, a hat logo and captions on the card videos, a sportswear logo; out entirely for a
+  // watermark or brand on every frame: an anvil close-up, a lake jump (videohive), the Holi
+  // festival (DJTV), a breakdance battle (event logo on the floor), a trance festival (its name on
+  // the screens), GoPro river jumps (unclear clothing), and two sparkler videos (sparks on black
+  // read as a dark screen; check-video.js flagged every render that used them). The pool jumps
+  // carry the uploader's channel address bottom-left: cropped off their clip files.
+  const wizSources = {
+    smith: 'bssH-mNZ5DA', hammer: 'hm-35fxKznw', fireworks: 'HH-K53sllkI',
+    cards1: 'S7kG641iA_g', cards2: 'z59mQMwLIXE', poi1: 'JGK4oXCB6pQ', poi2: '4LzFc7sSlU8', confetti1: '1PBR4pKvHkE', confetti2: 'K9BGy0VcYNk',
+    pool: 'EdkKB_ELeDg', resort: 'a36nH45KRsY', balloons: 'odyXNv69iD4', stage: 'GkflClxurwY', festival: 'nn8EsoNExPQ', street: 't-uADpx8IMo',
+  };
+  const wizKeep = {
+    forge: [['smith', range(1, 13)], ['hammer', [0, 2, 3, 4, 5, 6]]],
+    fireworks: [['fireworks', [6, 7, 10, 11, 14, 16, 25, 26, 27]]], // the bright bursts; the rest read as black
+    cards: [['cards1', [3, 4, 7, 8, 10, 13, 18, 19, 20, 22, 23, 24]], ['cards2', [2, 3, 4, 5, 8, 10, 11, 12]]],
+    poi: [['poi1', [0, 5, 6, 7, 8, 9, 10, 11, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26]], ['poi2', [17, 18]]],
+    confetti: [['confetti1', range(6, 14)], ['confetti2', [0, 1, 4, 5, 7, 9, 10, 12]]],
+    splash: [['pool', range(0, 29)], ['resort', range(0, 5)], ['balloons', [0, 2, 4, 6, 8, 14, 18]]],
+    crowd: [['stage', [0, 1, 2, 5, 6, 7, 8, 9, 10, 11]], ['festival', [0, 2, 3, 4, 5, 7, 10, 13]], ['street', [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13]]],
+  };
+  function wizPools() {
+    const by = {};
+    for (const [name, id] of Object.entries(wizSources)) by[name] = clipsOf(id);
+    const pools = {};
+    for (const [name, parts] of Object.entries(wizKeep)) {
+      pools[name] = parts.flatMap(([src, ks]) => ks.map((k) => by[src][k])).filter((i) => i != null);
+      if (!pools[name].length) throw new Error(`no clips for "${name}"; cut the post footage first`);
+    }
+    return pools;
+  }
+  // The song, bar by bar (song bars): [bar, step, pools, look, emoji].
+  const WIZ_SCENES = [
+    [17, 0.5, ['forge'], 'forge', '⚒️'], // Pickaxe, hammer, sparks in flight
+    [18, 1, ['fireworks'], 'off', '✨'], // Six-one-nine ideas by tonight
+    [19, 0.5, ['crowd', 'splash'], 'off', '🎶'], // Soul choir … punk guitar
+    [21, 0.5, ['cards', 'poi'], 'neonClub', '🃏'], // House pulse … jungle drums
+    [23, 0.5, ['confetti', 'crowd', 'splash'], 'off', '🎉'], // One minute sweet … throw out the fear
+    [25, 0.5, ['splash', 'cards', 'confetti', 'crowd'], 'off', '⏱️'], // Short attention, make every bar count
+    [26, 0.5, ['fireworks', 'poi'], 'cosmos', '🌍'], // A new world opens every time I mount
+    [27, 1, ['forge'], 'forge', '🔥'], // Heat rises / metal bends / start again / make amends
+    [29, 0.5, ['forge'], 'forge', '🔥 🔥'], // Heat rises / metal bends
+    [30, 0.25, ['forge'], 'forge', null], // Start again / make amends: the build
+    [31, 0.5, ['confetti', 'crowd', 'splash'], 'off', '⚒️ 🔥 🎶'], // Forge it, form it, send it out
+    [32, 0.5, ['splash', 'crowd', 'fireworks'], 'off', null], // Build a new sound from a blackout
+    [33, 0.5, ['forge', 'fireworks'], 'forge', '⛏️ 🔨 ✨'], // Pickaxe, hammer, sparks in flight
+    [34, 0.5, ['fireworks', 'cards', 'splash'], 'off', '💡 💡 💡'], // Six-one-nine ideas by tonight
+    [35, 1, ['poi'], 'off', '🔥'], // The forge stays lit
+    [36, 1, ['cards'], 'off', '📚'], // The archive grows
+    [37, 1, ['forge'], 'forge', '⚒️'], // Strike the next shape
+    [38, 1, ['fireworks'], 'cosmos', '🪄'], // And let it go
+  ];
+  async function wizPost(fromBar) {
+    const pools = wizPools();
+    const s = state.sources.find((x) => x.id === 'forgeSong');
+    if (!s) throw new Error('add "Forge It, Form It" as source forgeSong first');
+    const tr = await window.api.beats({ file: s.file.replace(/forgeSong\.mp4$/, '') + '../../set2672/stems/htdemucs/Forge It, Form It/drums.wav', bpm: 104 });
+    const i0 = tr.downbeat + 4 * fromBar;
+    const songAt = (bar) => followSongTime({ beats: tr.beats, down: i0 }, bar * 16);
+    const start = songAt(0);
+    const barTime = (b) => songAt(b) - start;
+    const A = decks[0];
+    await loadDeck(A, { kind: 'source', title: s.title, url: s.url, file: s.file, bpm: tr.bpm });
+    if (!A.video.duration) await new Promise((r) => A.video.addEventListener('loadedmetadata', r, { once: true }));
+    // To the record's own end ("And let it go" at 89.28; the record stops dead at 90.0), then a bar
+    // and a half more of picture for the echo-out and fade that scripts/soft-end.js adds, so the post
+    // loops: the record's end is abrupt ("endings are a bit abrupt … on a loop it should be natural").
+    const BARS = Math.floor(((A.video.duration - 0.12 - start) / barTime(1)) * 8) / 8 + 1.5;
+    A.video.currentTime = start;
+    A.rate = 1;
+    applyRate(A);
+    A.vol = 1;
+    A.q('vol').value = 1;
+    setDeckBass(A, 1);
+    setDeckFilter(A, 0, 0.01);
+    applyVolumes();
+    setDeckLowCut(0);
+    const scenes = WIZ_SCENES.map((sc, k) => [sc[0] - fromBar, (WIZ_SCENES[k + 1] ? WIZ_SCENES[k + 1][0] - fromBar : BARS), ...sc.slice(1)])
+      .filter(([a, b]) => b > 0)
+      .map(([a, b, ...rest]) => [Math.max(0, a), Math.min(b, BARS), ...rest]);
+    const { cuts, section } = picturePlan(pools, 240 / tr.bpm);
+    for (const [a, b, step, names] of scenes) section(a, b, step, names, b >= BARS);
+    await preparePictures(pools, cuts.slice(0, 5).map((c) => c[1]));
+    select(cuts[0][1]);
+    const drop = 31 - fromBar;
+    return {
+      bpm: tr.bpm, bars: BARS, keepDeckTime: true, timeOf: (b) => barTime(b) * 1000,
+      info: { bpm: +tr.bpm.toFixed(2), start: +start.toFixed(2), bars: BARS, seconds: +barTime(BARS).toFixed(1), cuts: cuts.length },
+      events(at) {
+        scheduleCuts(at, cuts);
+        at(0, () => {
+          fade(0);
+          setDeckPlaying(A, true);
+          Object.assign(fx, { bpm: tr.bpm, follow: { deck: A, beats: tr.beats } });
+          fxPreset('off');
+        });
+        for (const [a, b, step, names, look, emoji] of scenes) {
+          at(a + 0.01, () => {
+            // 'forge' is the fire's own color with a bloom; the rest are presets. On top: every beat
+            // punches, the build shakes, the drop hits harder (fxAdd keeps the preset's effects).
+            fxPreset(look === 'forge' ? 'off' : look);
+            if (look === 'forge') fxAdd('glow', { amount: 0.5 });
+            const build = a >= drop - 2 && a < drop;
+            const hard = a >= drop && a < drop + 4;
+            fxAdd('zoomPunch', { amount: hard ? 0.5 : 0.3, every: 1 });
+            if (build) fxAdd('shake', { amount: 0.3, every: 2 });
+          });
+          if (emoji) at(a + 0.02, () => fxText(emoji, { where: 'center', style: 'pop', every: emoji.includes(' ') ? 0.5 : 1, size: emoji.includes(' ') ? 170 : 230, hold: barTime(Math.min(b - a, 2)) - 0.15 }));
+        }
+        if (drop > 0 && drop < BARS) at(drop, () => fxFlash());
+        at(BARS - 0.03, () => fxFreeze(0.6));
+      },
+    };
+  }
+  const wizPost30 = () => wizPost(25); // "Short attention, make every bar count" to the end: 30 s
+  const wizPost50 = () => wizPost(17); // "Pickaxe, hammer, sparks in flight" to the end: 48.5 s
+
+  // ---------- 💗: the LP rewards campaign promo ----------
+  // The first LP rewards campaign on mainnet: the ⚒️ 💗 XCH pool pays 97,000 💗 over 7 days
+  // (13,857.142 💗 a day, Nov 28 2:47 PM to Dec 5 2:47 PM), 504.3% APR at start. Every figure is
+  // from the campaign card the user posted (@lovebear_xch, "Love to Be First to Give Rewards"); the
+  // APR is shown "at start" because it falls as liquidity joins. Song: "Meet Me in the Middle"
+  // (folder 2672), a dance love song: an LP meets in the middle of two assets. 130.4 BPM from its
+  // Demucs drum stem; lines from scripts/lyrics-align.py. From its chorus ("Na-na, meet me in the
+  // middle", 54.5 s) through the drop to "Closer together" (82.2 s), then scripts/soft-end.js
+  // echoes it out (the render runs 1.5 bars past for that).
+  // Out by eye: a Latin-dance silhouette (stock watermark), a 1927 dance-hall film (archive logo and
+  // timecode on every frame), Cuban salsa in Havana (a channel watermark mid-frame); the Lindy Hop
+  // studio's logo is cropped off its clip files; a balloon video's sticker logo (most clips).
+  const loveSources = {
+    kiss: 'Hv6acMaPx-A', lindy: 'Q3ew4E_-8Ps', salsa: 'ZEq54f1q0Xs', balloons: 'T-4xBSa9qdE', balloon: 'O159fEfJSXE',
+    confetti: '1PBR4pKvHkE', stage: 'GkflClxurwY', street: 't-uADpx8IMo',
+  };
+  const loveKeep = {
+    couple: [['kiss', range(0, 4)], ['lindy', range(0, 14)]],
+    salsa: [['salsa', range(1, 29)]],
+    hearts: [['balloons', [0, 1, 9, 10, 11, 12, 19, 20, 21, 22, 24, 25, 26, 29, 30, 31]], ['balloon', [8, 9, 11]]],
+    party: [['confetti', range(6, 14)], ['stage', [0, 1, 2, 5, 6, 7, 8, 9, 10, 11]], ['street', [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13]]],
+  };
+  async function loveLpPromo() {
+    const by = {};
+    for (const [name, id] of Object.entries(loveSources)) by[name] = clipsOf(id);
+    const pools = {};
+    for (const [name, parts] of Object.entries(loveKeep)) {
+      pools[name] = parts.flatMap(([src, ks]) => ks.map((k) => by[src][k])).filter((i) => i != null);
+      if (!pools[name].length) throw new Error(`no clips for "${name}"; cut the love footage first`);
+    }
+    const s = state.sources.find((x) => x.id === 'loveSong');
+    if (!s) throw new Error('add "Meet Me in the Middle" as source loveSong first');
+    const tr = await window.api.beats({ file: s.file.replace(/loveSong\.mp4$/, '') + '../../set2672/stems/htdemucs/Meet Me in the Middle/drums.wav', bpm: 130 });
+    const FROM = 28; // song bar 28 (53.2 s): the bar the chorus pickup "Na-na" lands in
+    const i0 = tr.downbeat + 4 * FROM;
+    const songAt = (bar) => followSongTime({ beats: tr.beats, down: i0 }, bar * 16);
+    const start = songAt(0);
+    const barTime = (b) => songAt(b) - start;
+    const SONG_BARS = 17; // to song bar 45 (84.5 s), just after "Closer together"
+    const BARS = SONG_BARS + 1.5; // picture for the echo-out
+    const A = decks[0];
+    await loadDeck(A, { kind: 'source', title: s.title, url: s.url, file: s.file, bpm: tr.bpm });
+    if (!A.video.duration) await new Promise((r) => A.video.addEventListener('loadedmetadata', r, { once: true }));
+    A.video.currentTime = start;
+    A.rate = 1;
+    applyRate(A);
+    A.vol = 1;
+    A.q('vol').value = 1;
+    setDeckBass(A, 1);
+    setDeckFilter(A, 0, 0.01);
+    applyVolumes();
+    setDeckLowCut(0);
+    // Piece bars (0 = song bar 28).
+    const { cuts, section } = picturePlan(pools, 240 / tr.bpm);
+    section(0, 1, 1, ['hearts'], true); // the pickup
+    section(1, 3, 1, ['couple']); // Na-na, meet me in the middle
+    section(3, 5, 0.5, ['salsa', 'party']); // make the whole room wiggle
+    section(5, 7, 1, ['couple', 'salsa']); // you call and I answer
+    section(7, 8, 0.25, ['couple', 'salsa', 'hearts', 'party']); // faster and faster
+    section(8, 10, 1, ['party', 'salsa']); // drop: you call, I answer
+    section(10, 12, 1, ['hearts', 'couple']);
+    section(12, 14, 1, ['salsa', 'party']); // na-na, na-na
+    section(14, SONG_BARS, 1, ['couple', 'hearts']); // closer together
+    section(SONG_BARS, BARS, 1.5, ['hearts'], true); // the echo-out
+    await preparePictures(pools, cuts.slice(0, 5).map((c) => c[1]));
+    select(cuts[0][1]);
+    return {
+      bpm: tr.bpm, bars: BARS, keepDeckTime: true, timeOf: (b) => barTime(b) * 1000,
+      info: { bpm: +tr.bpm.toFixed(2), start: +start.toFixed(2), songEnd: +songAt(SONG_BARS).toFixed(2), seconds: +barTime(BARS).toFixed(1), cuts: cuts.length },
+      events(at) {
+        scheduleCuts(at, cuts);
+        at(0, () => {
+          fade(0);
+          setDeckPlaying(A, true);
+          Object.assign(fx, { bpm: tr.bpm, follow: { deck: A, beats: tr.beats } });
+          fxPreset('off');
+          fxUse([['glow', { amount: 0.4 }], ['zoomPunch', { amount: 0.25, every: 1 }]]);
+        });
+        const text = (b, t, o) => at(b, () => fxText(t, { where: 'center', style: 'pop', size: 230, ...o }));
+        const title = (b, t) => at(b, () => setOutputTitle(t));
+        text(0.02, '💗', { hold: barTime(1) - 0.1 });
+        title(1, { title: '💗 LP rewards', sub: 'the first campaign on mainnet', center: true });
+        title(3, null);
+        text(3, '💃 🕺', { every: 0.5, size: 170, hold: barTime(2) - 0.1 });
+        title(5, { title: '⚒️ 💗 XCH', sub: 'add liquidity, earn 💗', center: true });
+        title(7, null);
+        at(7, () => fxAdd('shake', { amount: 0.3, every: 2 }));
+        // The drop: the campaign's own numbers.
+        at(8, () => { fxRemove('shake'); fxAdd('zoomPunch', { amount: 0.45, every: 1 }); fxFlash(); });
+        title(8, { title: '97,000 💗', sub: 'LP rewards over 7 days', center: true });
+        title(10, { title: '504% APR', sub: 'at start: it falls as liquidity joins', center: true });
+        title(12, { title: '13,857 💗 a day', sub: 'Nov 28 → Dec 5', center: true });
+        title(14, null);
+        text(14, '💗 💗 💗', { every: 0.5, size: 170, hold: barTime(1.5) - 0.1 }); // closer together
+        title(15.5, { title: 'Enter the Beta', sub: 'at Forge.aWizard.dev', center: true });
+        at(BARS - 0.03, () => fxFreeze(0.6));
+      },
+    };
+  }
+
   // ---------- variants ----------
   const variants = {
+    loveLpPromo,
+    wizPost30,
+    wizPost50,
     etfPromo,
     emptyPacksVideo,
     lavaChickenVideo,
@@ -1617,7 +1844,7 @@
     L.rrRoot = L.rrTone != null && state.pads[L.rrTone].root != null ? state.pads[L.rrTone].root : 60;
     // The first crate (songs and Road Runner sounds) is only needed by the pieces built on it; the
     // music videos bring their own sources, so they run on a library that no longer holds it.
-    const OWN_CRATE = ['etfPromo', 'emptyPacksVideo', 'lavaChickenVideo', 'mothershipVideo', 'rodeoVideo', 'rodeoEdit', 'rodeoFull', 'fxSampler'];
+    const OWN_CRATE = ['loveLpPromo', 'wizPost30', 'wizPost50', 'etfPromo', 'emptyPacksVideo', 'lavaChickenVideo', 'mothershipVideo', 'rodeoVideo', 'rodeoEdit', 'rodeoFull', 'fxSampler'];
     const crateOk = Object.values({ td: L.td, gold: L.gold, pp: L.pp, pg: L.pg, rr: L.rr }).every((v) => v.length >= 2);
     if (!OWN_CRATE.includes(window.__demoVariant)) for (const [k, v] of Object.entries({ td: L.td, gold: L.gold, pp: L.pp, pg: L.pg, rr: L.rr })) if (v.length < 2) throw new Error(`not enough clips for "${k}"`);
 
