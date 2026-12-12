@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('api', {
   removeRecording: (id) => ipcRenderer.invoke('rec:remove', id),
   audio: (clipId) => ipcRenderer.invoke('clip:audio', clipId),
   removeClip: (clipId) => ipcRenderer.invoke('clip:remove', clipId),
+  saveTake: (bytes, meta) => ipcRenderer.invoke('live:save', bytes, meta),
+  takeAudio: (id) => ipcRenderer.invoke('live:audio', id),
   openFolder: () => ipcRenderer.invoke('folder:open'),
   onProgress: (cb) => ipcRenderer.on('progress', (_e, d) => cb(d)),
 });

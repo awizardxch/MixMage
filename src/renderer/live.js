@@ -1,0 +1,723 @@
+// ---------- Live: record the audio interface's inputs, then crop, loop and play the takes ----------
+// Chromium opens at most two channels per input device, so a 4-input interface such as the UMC404HD
+// shows up as stereo endpoints ("IN 1-2", "IN 3-4"). Each strip picks an endpoint and a side (or
+// both, for stereo). Armed strips record together; each becomes a take: a WAV plus an mp4 of its
+// waveform, kept in the library as a source, so a take also works in the Video tab and on the decks.
+
+const live = {
+  ready: null,            // the start-up promise (worklet, device scan, wiring)
+  devices: [],            // audioinput MediaDeviceInfo
+  opened: new Map(),      // deviceId -> { stream, src, split, tap, sink, chunks, onDone }
+  strips: [],             // runtime, parallel to state.live.strips: { cfg, dev, node, analyser, mon, peak, clipAt, el }
+  recording: null,        // { devs, armed, t0 }
+  learning: false,
+  take: null,             // { source, buffer }
+  sel: null,              // { a, b } in seconds
+  drag: null,
+  cursor: 0,
+  player: null,           // { src, gain, t0, a, b, loop }
+  loop: false,
+  fit: null,              // the loop "Fit to beats" found: { beats, bpm }
+};
+
+const liveCfg = () => {
+  if (!state.live) state.live = { strips: [], toPad: false, takes: 0 };
+  return state.live;
+};
+const liveTakes = () => state.sources.filter((s) => s.live);
+const pairOf = (label) => {
+  const m = /^IN (\d+)-(\d+)\b/.exec(label || '');
+  return m && +m[2] - +m[1] === 1 ? [+m[1], +m[2]] : null;
+};
+
+// ---------- devices ----------
+async function liveScan() {
+  // Device labels only appear once input access has been granted.
+  if (!live.granted) {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+    s.getTracks().forEach((t) => t.stop());
+    live.granted = true;
+  }
+  live.devices = (await navigator.mediaDevices.enumerateDevices())
+    .filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications');
+}
+
+// First visit: one strip per input of a multi-input interface (IN 1-2 → Input 1 and Input 2, …),
+// otherwise the default input in stereo.
+function liveDefaultStrips() {
+  const pairs = live.devices.map((d) => ({ d, p: pairOf(d.label) })).filter((x) => x.p).sort((x, y) => x.p[0] - y.p[0]);
+  if (pairs.length) {
+    return pairs.flatMap(({ d, p }) => [
+      { name: `Input ${p[0]}`, device: d.label, ch: 'L', armed: p[0] === 1, monitor: false },
+      { name: `Input ${p[1]}`, device: d.label, ch: 'R', armed: false, monitor: false },
+    ]);
+  }
+  const d = live.devices.find((x) => x.deviceId === 'default') || live.devices[0];
+  return d ? [{ name: 'Input', device: d.label, ch: 'LR', armed: true, monitor: false }] : [];
+}
+
+async function liveOpen(deviceId) {
+  if (live.opened.has(deviceId)) return live.opened.get(deviceId);
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      deviceId: { exact: deviceId }, channelCount: { ideal: 2 },
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+    },
+  });
+  const src = ctx.createMediaStreamSource(stream);
+  const split = ctx.createChannelSplitter(2);
+  src.connect(split);
+  const tap = new AudioWorkletNode(ctx, 'mixmage-tap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'discrete' });
+  const sink = ctx.createGain(); // keeps the tap pulled by the audio graph without being heard
+  sink.gain.value = 0;
+  src.connect(tap).connect(sink).connect(ctx.destination);
+  const dev = { deviceId, stream, src, split, tap, sink, chunks: null, onDone: null };
+  tap.port.onmessage = (e) => {
+    if (e.data.chunk && dev.chunks) dev.chunks.push(e.data.chunk);
+    if (e.data.done && dev.onDone) dev.onDone();
+  };
+  live.opened.set(deviceId, dev);
+  return dev;
+}
+
+function liveClose(dev) {
+  try { dev.src.disconnect(); dev.split.disconnect(); dev.tap.disconnect(); dev.sink.disconnect(); } catch {}
+  dev.stream.getTracks().forEach((t) => t.stop());
+  live.opened.delete(dev.deviceId);
+}
+
+// Rebuilds every strip's signal path: endpoint side(s) → meter, and → master when monitoring.
+async function liveWire() {
+  if (live.recording) return;
+  for (const s of live.strips) { try { if (s.node) s.node.disconnect(); if (s.mon) s.mon.disconnect(); } catch {} }
+  for (const dev of live.opened.values()) { try { dev.split.disconnect(); } catch {} }
+  live.strips = [];
+  const used = new Set();
+  for (const cfg of liveCfg().strips) {
+    const r = { cfg, dev: null, node: null, analyser: null, mon: null, peak: 0, clipAt: 0, err: null };
+    live.strips.push(r);
+    const d = live.devices.find((x) => x.label === cfg.device);
+    if (!d) { r.err = 'not connected'; continue; }
+    try { r.dev = await liveOpen(d.deviceId); } catch (e) { r.err = e.message; continue; }
+    used.add(d.deviceId);
+    if (cfg.ch === 'LR') {
+      r.node = ctx.createChannelMerger(2);
+      r.dev.split.connect(r.node, 0, 0);
+      r.dev.split.connect(r.node, 1, 1);
+    } else {
+      r.node = ctx.createGain();
+      r.node.channelCount = 1;
+      r.node.channelCountMode = 'explicit';
+      r.dev.split.connect(r.node, cfg.ch === 'R' ? 1 : 0);
+    }
+    r.analyser = ctx.createAnalyser();
+    r.analyser.fftSize = 1024;
+    r.node.connect(r.analyser);
+    r.mon = ctx.createGain();
+    r.mon.gain.value = cfg.monitor ? 1 : 0;
+    r.node.connect(r.mon).connect(master);
+  }
+  for (const dev of [...live.opened.values()]) if (!used.has(dev.deviceId)) liveClose(dev);
+  liveRenderStrips();
+}
+
+function liveStart() {
+  if (!live.ready) {
+    live.ready = (async () => {
+      await ctx.audioWorklet.addModule('live-worklet.js');
+      await liveScan();
+      const cfg = liveCfg();
+      if (!cfg.strips.length) { cfg.strips = liveDefaultStrips(); save(); }
+      await liveWire();
+      navigator.mediaDevices.addEventListener('devicechange', async () => { if (live.recording) return; await liveScan(); await liveWire(); });
+    })().catch((e) => { live.ready = null; toast(`Audio inputs: ${e.message}`); throw e; });
+  }
+  return live.ready;
+}
+
+// ---------- strips ----------
+function liveRenderStrips() {
+  const box = $('liveStrips');
+  box.innerHTML = '';
+  const cfg = liveCfg();
+  if (!cfg.strips.length) box.innerHTML = '<div class="hint">No audio inputs found. Plug in the interface, then press ↻.</div>';
+  cfg.strips.forEach((sc, k) => {
+    const r = live.strips[k] || {};
+    const row = document.createElement('div');
+    row.className = `strip${sc.armed ? ' armed' : ''}${r.err ? ' missing' : ''}`;
+    row.innerHTML = `<button class="arm" title="Arm: record this input when you press Record">●</button>
+      <input class="sname" type="text" maxlength="24" spellcheck="false" title="Name the input (it names the takes)">
+      <select class="sdev" title="Interface input pair"></select>
+      <select class="sch" title="Which side of the pair, or both for a stereo take"><option value="L">Left</option><option value="R">Right</option><option value="LR">Stereo</option></select>
+      <div class="meter" title="Input level. Turns red when it clips: lower the gain knob on the interface."><div class="lvl"></div></div>
+      <button class="mon" title="Monitor: hear this input through Mixmage (and in Record output). The interface's own direct monitor has no delay.">Monitor</button>
+      <button class="del" title="Remove this input strip">×</button>`;
+    const q = (c) => row.querySelector(c);
+    q('.sname').value = sc.name;
+    const dev = q('.sdev');
+    const labels = live.devices.map((d) => d.label);
+    if (!labels.includes(sc.device)) labels.unshift(sc.device);
+    for (const l of labels) {
+      const o = document.createElement('option');
+      o.value = l;
+      o.textContent = live.devices.some((d) => d.label === l) ? l.replace(/\s*\([^)]*\)\s*$/, '') : `${l} (not connected)`;
+      o.title = l;
+      dev.appendChild(o);
+    }
+    dev.value = sc.device;
+    q('.sch').value = sc.ch;
+    q('.mon').classList.toggle('on', !!sc.monitor);
+    q('.arm').addEventListener('click', () => { sc.armed = !sc.armed; row.classList.toggle('armed', sc.armed); save(); });
+    q('.sname').addEventListener('input', (e) => { sc.name = e.target.value; save(); });
+    dev.addEventListener('change', (e) => { sc.device = e.target.value; save(); liveWire(); });
+    q('.sch').addEventListener('change', (e) => { sc.ch = e.target.value; save(); liveWire(); });
+    q('.mon').addEventListener('click', (e) => {
+      sc.monitor = !sc.monitor;
+      e.target.classList.toggle('on', sc.monitor);
+      if (r.mon) r.mon.gain.setTargetAtTime(sc.monitor ? 1 : 0, ctx.currentTime, 0.01);
+      save();
+    });
+    q('.del').addEventListener('click', () => { cfg.strips.splice(k, 1); save(); liveWire(); });
+    r.el = row;
+    box.appendChild(row);
+  });
+}
+
+function liveAddStrip() {
+  const cfg = liveCfg();
+  const last = cfg.strips[cfg.strips.length - 1];
+  const d = live.devices.find((x) => x.deviceId === 'default') || live.devices[0];
+  if (!last && !d) return toast('No audio inputs found.');
+  cfg.strips.push({ name: `Input ${cfg.strips.length + 1}`, device: last ? last.device : d.label, ch: last ? last.ch : 'LR', armed: false, monitor: false });
+  save();
+  liveWire();
+}
+
+// Meters, the record clock and the take's playhead.
+function liveTick() {
+  if (!document.body.classList.contains('liveTab')) return;
+  const buf = new Float32Array(1024);
+  const now = performance.now();
+  for (const r of live.strips) {
+    if (!r.el) continue;
+    let peak = 0;
+    if (r.analyser) {
+      r.analyser.getFloatTimeDomainData(buf);
+      for (let i = 0; i < buf.length; i++) { const a = Math.abs(buf[i]); if (a > peak) peak = a; }
+    }
+    if (peak >= 0.99) r.clipAt = now;
+    r.peak = Math.max(peak, r.peak * 0.85);
+    const db = r.peak > 0 ? 20 * Math.log10(r.peak) : -100;
+    const lvl = r.el.querySelector('.lvl');
+    lvl.style.width = `${Math.max(0, Math.min(100, ((db + 60) / 60) * 100))}%`;
+    r.el.classList.toggle('clip', now - r.clipAt < 1500);
+  }
+  if (live.recording) $('liveTime').textContent = fmt((now - live.recording.t0) / 1000);
+  if (live.player) liveDraw();
+}
+
+// ---------- recording ----------
+async function liveRecord() {
+  if (live.recording) return liveStopRecord();
+  try { await liveStart(); } catch { return; }
+  const armed = live.strips.filter((s) => s.cfg.armed && s.dev);
+  if (!armed.length) return toast(live.strips.some((s) => s.cfg.armed) ? 'The armed input is not connected.' : 'Arm an input first (the ● beside it).');
+  if (ctx.state !== 'running') await ctx.resume();
+  const devs = [...new Set(armed.map((s) => s.dev))];
+  for (const d of devs) { d.chunks = []; d.tap.port.postMessage('start'); }
+  live.recording = { devs, armed, t0: performance.now() };
+  document.body.classList.add('liveRec');
+  $('liveRecBtn').textContent = '■ Stop take';
+}
+
+async function liveStopRecord() {
+  const { devs, armed } = live.recording;
+  await Promise.all(devs.map((d) => new Promise((res) => { d.onDone = res; d.tap.port.postMessage('stop'); })));
+  live.recording = null;
+  document.body.classList.remove('liveRec');
+  $('liveRecBtn').textContent = '● Record take';
+  // Devices recorded together are cut to the shortest, so their takes line up sample for sample.
+  const n = Math.min(...devs.map((d) => d.chunks.reduce((a, c) => a + c[0].length, 0)));
+  const joined = new Map(devs.map((d) => {
+    const chans = [0, 1].map((c) => {
+      const a = new Float32Array(n);
+      let o = 0;
+      for (const ch of d.chunks) {
+        const k = Math.min(ch[c].length, n - o);
+        if (k <= 0) break;
+        a.set(ch[c].subarray(0, k), o);
+        o += k;
+      }
+      return a;
+    });
+    d.chunks = null;
+    return [d, chans];
+  }));
+  if (n < ctx.sampleRate * 0.1) return toast('That take was too short.');
+  const cfg = liveCfg();
+  cfg.takes = (cfg.takes || 0) + 1;
+  save();
+  let last = null;
+  for (const s of armed) {
+    const [L, R] = joined.get(s.dev);
+    const chans = s.cfg.ch === 'L' ? [L] : s.cfg.ch === 'R' ? [R] : [L, R];
+    last = await liveSaveTake(chans, `${s.cfg.name || 'Input'} · take ${cfg.takes}`) || last;
+  }
+  if (last && cfg.toPad) await liveToPad(false);
+}
+
+// 24-bit PCM WAV.
+function wav24(chans, rate) {
+  const n = chans[0].length;
+  const c = chans.length;
+  const size = n * c * 3;
+  const out = new Uint8Array(44 + size);
+  const v = new DataView(out.buffer);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + size, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, c, true); v.setUint32(24, rate, true);
+  v.setUint32(28, rate * c * 3, true); v.setUint16(32, c * 3, true); v.setUint16(34, 24, true);
+  str(36, 'data'); v.setUint32(40, size, true);
+  let o = 44;
+  for (let i = 0; i < n; i++) {
+    for (let k = 0; k < c; k++) {
+      const x = Math.max(-1, Math.min(1, chans[k][i]));
+      const s = Math.round(x < 0 ? x * 8388608 : x * 8388607);
+      out[o] = s & 255; out[o + 1] = (s >> 8) & 255; out[o + 2] = (s >> 16) & 255;
+      o += 3;
+    }
+  }
+  return out;
+}
+
+async function liveSaveTake(chans, name) {
+  const rate = ctx.sampleRate;
+  const duration = chans[0].length / rate;
+  $('liveRecBtn').disabled = true;
+  toast(`Saving ${name}…`);
+  try {
+    const source = await window.api.saveTake(wav24(chans, rate), { name, duration });
+    if (!source) return null; // demo mode saves nothing
+    state.sources.push(source);
+    save();
+    renderSources();
+    liveRenderTakes();
+    await liveSelectTake(source.id);
+    toast(`Saved ${name} (${fmt(duration)}).`);
+    return source;
+  } catch (e) {
+    toast(`Saving the take failed: ${e.message}`);
+    return null;
+  } finally {
+    $('liveRecBtn').disabled = false;
+  }
+}
+
+// ---------- takes ----------
+function liveRenderTakes() {
+  const sel = $('liveTakes');
+  const takes = liveTakes();
+  sel.innerHTML = '';
+  if (!takes.length) {
+    const o = document.createElement('option');
+    o.textContent = 'No takes yet: arm an input and press Record';
+    o.value = '';
+    sel.appendChild(o);
+  }
+  for (const t of takes.slice().reverse()) {
+    const o = document.createElement('option');
+    o.value = t.id;
+    o.textContent = `${t.title} · ${fmt(t.duration)}`;
+    sel.appendChild(o);
+  }
+  if (live.take) sel.value = live.take.source.id;
+  const has = !!live.take;
+  for (const id of ['liveTakeName', 'liveDelTake', 'livePlayBtn', 'liveLoopBtn', 'liveFitBtn', 'liveCropBtn', 'liveToPadBtn', 'liveToKeysBtn', 'liveChopBtn', 'liveOpenBtn']) $(id).disabled = !has;
+  $('liveTakeName').value = has ? live.take.source.title : '';
+}
+
+async function liveSelectTake(id) {
+  liveStopPlay();
+  const source = state.sources.find((s) => s.id === id && s.live);
+  live.take = null;
+  live.sel = null;
+  live.fit = null;
+  live.cursor = 0;
+  if (source) {
+    try {
+      const bytes = await window.api.takeAudio(source.id);
+      const buffer = await ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      live.take = { source, buffer };
+    } catch (e) {
+      toast(`Could not open the take: ${e.message}`);
+    }
+  }
+  liveRenderTakes();
+  liveDraw();
+}
+
+const liveRange = () => {
+  const d = live.take ? live.take.buffer.duration : 0;
+  return live.sel && live.sel.b - live.sel.a > 0.02 ? [live.sel.a, live.sel.b] : [0, d];
+};
+
+function liveSlice(buffer, a, b) {
+  const sr = buffer.sampleRate;
+  const i0 = Math.max(0, Math.floor(a * sr));
+  const i1 = Math.min(buffer.length, Math.ceil(b * sr));
+  return Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c).slice(i0, i1));
+}
+
+async function liveDeleteTake() {
+  const t = live.take;
+  if (!t || !confirm(`Delete the take "${t.source.title}"? Pads already cut from it keep their clips.`)) return;
+  liveStopPlay();
+  const id = t.source.id;
+  state.sources = state.sources.filter((s) => s.id !== id);
+  if (currentSource && currentSource.id === id) setSource(state.sources[0]);
+  save();
+  renderSources();
+  await window.api.removeSource(id);
+  const next = liveTakes().pop();
+  live.take = null;
+  if (next) await liveSelectTake(next.id); else { liveRenderTakes(); liveDraw(); }
+}
+
+// ---------- the take editor ----------
+function liveDraw() {
+  const cv = $('liveWave');
+  const w = (cv.width = Math.max(1, cv.clientWidth * devicePixelRatio));
+  const h = (cv.height = Math.max(1, cv.clientHeight * devicePixelRatio));
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  const t = live.take;
+  if (!t) {
+    $('liveSelLabel').textContent = '';
+    return;
+  }
+  const d = t.buffer.duration;
+  const x = (s) => (s / d) * w;
+  if (live.sel) {
+    g.fillStyle = 'rgba(255, 90, 54, .22)';
+    g.fillRect(x(live.sel.a), 0, x(live.sel.b) - x(live.sel.a), h);
+  }
+  const peaks = livePeaks(t.buffer, Math.floor(w));
+  g.fillStyle = '#ff5a36';
+  for (let i = 0; i < peaks.length / 2; i++) {
+    const lo = peaks[2 * i];
+    const hi = peaks[2 * i + 1];
+    g.fillRect(i, h / 2 - hi * h * 0.48, 1, Math.max(1, (hi - lo) * h * 0.48));
+  }
+  if (live.sel) {
+    g.fillStyle = '#fff';
+    g.fillRect(x(live.sel.a) - 1, 0, 2, h);
+    g.fillRect(x(live.sel.b) - 1, 0, 2, h);
+  }
+  const p = live.player ? livePlayhead() : live.cursor;
+  g.fillStyle = '#3ddc97';
+  g.fillRect(x(p) - 1, 0, 2, h);
+  const [a, b] = liveRange();
+  const fit = live.fit ? ` · ${live.fit.beats} beat${live.fit.beats === 1 ? '' : 's'} at ${live.fit.bpm.toFixed(1)} BPM` : '';
+  $('liveSelLabel').textContent = live.sel ? `${fmt(a)} → ${fmt(b)} (${(b - a).toFixed(2)} s)${fit}` : `whole take · ${d.toFixed(2)} s`;
+}
+
+// Peaks (min, max pairs) of a buffer over n columns, mixed to mono.
+function livePeaks(buffer, n) {
+  const out = new Float32Array(2 * n);
+  const chans = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
+  const per = buffer.length / n;
+  for (let i = 0; i < n; i++) {
+    let lo = 0;
+    let hi = 0;
+    const s0 = Math.floor(i * per);
+    const s1 = Math.min(buffer.length, Math.floor((i + 1) * per));
+    for (let s = s0; s < s1; s++) {
+      let v = 0;
+      for (const c of chans) v += c[s];
+      v /= chans.length;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    out[2 * i] = lo;
+    out[2 * i + 1] = hi;
+  }
+  return out;
+}
+
+function wireLiveWave() {
+  const cv = $('liveWave');
+  const at = (e) => {
+    const box = cv.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)) * (live.take ? live.take.buffer.duration : 0);
+  };
+  cv.addEventListener('mousedown', (e) => {
+    if (!live.take) return;
+    const t = at(e);
+    const px = (s) => (s / live.take.buffer.duration) * cv.clientWidth;
+    const x = e.clientX - cv.getBoundingClientRect().left;
+    // Grab an edge of the selection to adjust it; anywhere else starts a new one.
+    if (live.sel && Math.abs(px(live.sel.a) - x) < 7) live.drag = { edge: 'a' };
+    else if (live.sel && Math.abs(px(live.sel.b) - x) < 7) live.drag = { edge: 'b' };
+    else { live.drag = { from: t }; live.sel = { a: t, b: t }; }
+    live.fit = null;
+    liveDraw();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!live.drag || !live.take) return;
+    const t = at(e);
+    if (live.drag.edge) live.sel[live.drag.edge] = t;
+    else live.sel = { a: Math.min(live.drag.from, t), b: Math.max(live.drag.from, t) };
+    if (live.sel.a > live.sel.b) { live.sel = { a: live.sel.b, b: live.sel.a }; live.drag.edge = live.drag.edge === 'a' ? 'b' : 'a'; }
+    liveDraw();
+  });
+  window.addEventListener('mouseup', () => {
+    if (!live.drag) return;
+    const wasClick = !live.drag.edge && live.sel && live.sel.b - live.sel.a < 0.02;
+    if (wasClick) { live.cursor = live.sel.a; live.sel = null; }
+    live.drag = null;
+    if (live.player) livePlay(true);
+    liveDraw();
+  });
+  cv.addEventListener('dblclick', () => { live.sel = null; live.fit = null; live.cursor = 0; liveDraw(); });
+  new ResizeObserver(liveDraw).observe(cv);
+}
+
+function livePlayhead() {
+  const p = live.player;
+  const el = (ctx.currentTime - p.t0);
+  return p.loop ? p.a + (el % (p.b - p.a)) : Math.min(p.b, p.a + el);
+}
+
+function liveStopPlay() {
+  const p = live.player;
+  if (!p) return;
+  live.player = null;
+  p.src.onended = null;
+  const t = ctx.currentTime;
+  try {
+    p.gain.gain.setValueAtTime(p.gain.gain.value, t);
+    p.gain.gain.linearRampToValueAtTime(0, t + 0.01);
+    p.src.stop(t + 0.015);
+  } catch {}
+  $('livePlayBtn').textContent = '▶ Play';
+  liveDraw();
+}
+
+// Plays the selection (or the take from the cursor), looping it when Loop is on. `restart` replays
+// with the current settings if something is already playing.
+function livePlay(restart) {
+  if (!live.take) return;
+  if (live.player && !restart) return liveStopPlay();
+  liveStopPlay();
+  if (ctx.state !== 'running') ctx.resume();
+  let [a, b] = liveRange();
+  if (!live.sel && !live.loop) a = live.cursor < b - 0.05 ? live.cursor : 0;
+  const src = ctx.createBufferSource();
+  const gain = ctx.createGain();
+  src.buffer = live.take.buffer;
+  const t0 = ctx.currentTime;
+  gain.gain.setValueAtTime(0, t0);
+  gain.gain.linearRampToValueAtTime(1, t0 + 0.004);
+  src.connect(gain).connect(master);
+  if (live.loop) {
+    src.loop = true;
+    src.loopStart = a;
+    src.loopEnd = b;
+    src.start(t0, a);
+  } else src.start(t0, a, b - a);
+  src.onended = () => { if (live.player && live.player.src === src) { live.player = null; $('livePlayBtn').textContent = '▶ Play'; liveDraw(); } };
+  live.player = { src, gain, t0, a, b, loop: live.loop };
+  $('livePlayBtn').textContent = '■ Stop';
+}
+
+function liveSetLoop(on) {
+  live.loop = on;
+  $('liveLoopBtn').classList.toggle('on', on);
+  if (live.player) livePlay(true);
+}
+
+// Moves the selection onto whole beats: starts on the first hit, runs a power of two of beats.
+async function liveFit() {
+  const t = live.take;
+  if (!t) return;
+  const [a, b] = liveRange();
+  const sr = t.buffer.sampleRate;
+  const chans = liveSlice(t.buffer, a, b);
+  const sub = ctx.createBuffer(chans.length, chans[0].length, sr);
+  chans.forEach((c, k) => sub.copyToChannel(c, k));
+  const lp = analyzeLoop(sub, await sourceTempo(t.source.id));
+  if (!lp.beats) return toast('No steady beat found in that part of the take. Drag the loop by hand instead.');
+  live.sel = { a: a + lp.start, b: a + lp.end };
+  live.fit = { beats: lp.beats, bpm: lp.bpm };
+  liveSetLoop(true);
+  liveDraw();
+}
+
+async function liveCrop() {
+  const t = live.take;
+  if (!t || !live.sel) return toast('Drag across the waveform to choose what to keep.');
+  const [a, b] = liveRange();
+  await liveSaveTake(liveSlice(t.buffer, a, b), `${t.source.title.replace(/ \(crop\)$/, '')} (crop)`);
+}
+
+// The pad a take goes to: the selected pad if it is empty, else the first empty pad on the page.
+function liveTargetPad() {
+  if (!state.pads[selected]) return selected;
+  const empty = pageSlots(page).find((i) => !state.pads[i]);
+  return empty != null ? empty : selected;
+}
+
+async function liveToPad(keys) {
+  const t = live.take;
+  if (!t) return toast('Record or pick a take first.');
+  const [a, b] = liveRange();
+  const target = liveTargetPad();
+  await doCut(target, a, b, t.source, { label: t.source.title });
+  const clip = state.pads[target];
+  if (!clip || !clip.id) return;
+  const buf = rt[target].buffer;
+  // With Loop on, the pad loops exactly what was selected.
+  if (live.loop && buf) setLoop(target, { start: 0, end: buf.duration, beats: live.fit ? live.fit.beats : null, bpm: live.fit ? live.fit.bpm : null, beatLen: null }, true);
+  select(target);
+  const name = KEYS[target % N].toUpperCase();
+  if (keys) {
+    setKeysMode(true);
+    toast(`On pad ${name}, played by the keyboard keys (C4 plays it as recorded).`);
+  } else toast(`On pad ${name}${live.loop ? ', looping' : ''}.`);
+}
+
+// Chops the take (or the selection) across the empty pads of this page, with Auto cut.
+async function liveChop() {
+  const t = live.take;
+  if (!t) return;
+  const sel = live.sel ? liveRange() : null;
+  if (!currentSource || currentSource.id !== t.source.id) {
+    setSource(t.source);
+    await new Promise((r) => srcVideo.addEventListener('loadedmetadata', r, { once: true }));
+  }
+  [markIn, markOut] = sel || [null, null];
+  renderMarks();
+  const mode = $('autoMode').value;
+  const len = $('autoLen').value;
+  $('autoMode').value = $('liveChopMode').value;
+  $('autoLen').value = '0';
+  try { return await autoCut(); } finally { $('autoMode').value = mode; $('autoLen').value = len; }
+}
+
+// ---------- tabs and controller ----------
+function showSourceTab(name) {
+  const isLive = name === 'live';
+  document.body.classList.toggle('liveTab', isLive);
+  for (const b of document.querySelectorAll('.srcTab')) b.classList.toggle('on', b.dataset.tab === name);
+  $('livePanel').hidden = !isLive;
+  if (isLive) { liveStart().catch(() => {}); liveRenderTakes(); requestAnimationFrame(liveDraw); }
+}
+
+function setLiveLearning(on) {
+  live.learning = on;
+  $('liveLearnBtn').classList.toggle('on', on);
+  const k = state.midiActions && state.midiActions.rec;
+  $('liveLearnBtn').textContent = on ? 'Press a controller button…' : 'Learn record button';
+  $('liveLearnBtn').title = `Bind a controller button or pad to start and stop takes. Now: ${k ? k.replace('note:', 'note ').replace('cc:', 'CC ') : 'not set'}.`;
+}
+
+// Called by pageControl for every controller button press; true when it was the record button.
+function liveMidi(key) {
+  if (live.learning) {
+    for (const k of ['prev', 'next']) if (state.midiActions[k] === key) delete state.midiActions[k];
+    state.midiActions.rec = key;
+    save();
+    setLiveLearning(false);
+    toast('Record button learned.');
+    return true;
+  }
+  if (state.midiActions.rec === key) { liveRecord(); return true; }
+  return false;
+}
+
+function initLive() {
+  for (const b of document.querySelectorAll('.srcTab')) b.addEventListener('click', () => showSourceTab(b.dataset.tab));
+  $('liveRecBtn').addEventListener('click', liveRecord);
+  $('liveToPad').checked = !!liveCfg().toPad;
+  $('liveToPad').addEventListener('change', (e) => { liveCfg().toPad = e.target.checked; save(); });
+  $('liveLearnBtn').addEventListener('click', () => setLiveLearning(!live.learning));
+  $('liveAddStrip').addEventListener('click', () => liveStart().then(liveAddStrip, () => {}));
+  $('liveRescan').addEventListener('click', async () => { try { await liveStart(); await liveScan(); await liveWire(); toast(`${live.devices.length} audio input${live.devices.length === 1 ? '' : 's'} found.`); } catch {} });
+  $('liveTakes').addEventListener('change', (e) => e.target.value && liveSelectTake(e.target.value));
+  $('liveTakeName').addEventListener('input', (e) => {
+    if (!live.take) return;
+    live.take.source.title = e.target.value;
+    save();
+    renderSources();
+    const o = $('liveTakes').selectedOptions[0];
+    if (o) o.textContent = `${e.target.value} · ${fmt(live.take.source.duration)}`;
+  });
+  $('liveDelTake').addEventListener('click', liveDeleteTake);
+  $('livePlayBtn').addEventListener('click', () => livePlay());
+  $('liveLoopBtn').addEventListener('click', () => liveSetLoop(!live.loop));
+  $('liveFitBtn').addEventListener('click', liveFit);
+  $('liveCropBtn').addEventListener('click', liveCrop);
+  $('liveToPadBtn').addEventListener('click', () => liveToPad(false));
+  $('liveToKeysBtn').addEventListener('click', () => liveToPad(true));
+  $('liveChopBtn').addEventListener('click', liveChop);
+  $('liveOpenBtn').addEventListener('click', () => { if (live.take) { setSource(live.take.source); showSourceTab('video'); } });
+  wireLiveWave();
+  setLiveLearning(false);
+  liveRenderTakes();
+  const last = liveTakes().pop();
+  if (last) liveSelectTake(last.id);
+  setInterval(liveTick, 50);
+}
+
+// Smoke-test only (Chromium's fake microphone): record a take, edit it, and send it to pads and keys.
+window.__smokeLive = async () => {
+  const out = {};
+  addPage(); // a page of its own, so the pad and the chops have room
+  showSourceTab('live');
+  await liveStart();
+  out.devices = live.devices.length;
+  out.strips = live.strips.map((s) => ({ ch: s.cfg.ch, ok: !!s.dev }));
+  for (const s of liveCfg().strips) s.armed = false;
+  liveCfg().strips[0].armed = true;
+  const before = liveTakes().length;
+  await liveRecord();
+  out.recording = !!live.recording;
+  await new Promise((r) => setTimeout(r, 1500));
+  await liveRecord();
+  const take = liveTakes()[liveTakes().length - 1];
+  out.take = take && { added: liveTakes().length === before + 1, seconds: +take.duration.toFixed(2), decoded: live.take ? +live.take.buffer.duration.toFixed(2) : 0, selected: live.take && live.take.source.id === take.id };
+  // Crop 0.2–1.0 s to a new take.
+  live.sel = { a: 0.2, b: 1.0 };
+  await liveCrop();
+  out.crop = live.take && +live.take.buffer.duration.toFixed(2);
+  // The crop to a pad, looping.
+  live.sel = null;
+  liveSetLoop(true);
+  livePlay();
+  await new Promise((r) => setTimeout(r, 1000));
+  out.previewLooping = !!live.player && live.player.loop;
+  liveStopPlay();
+  const pad = liveTargetPad();
+  await liveToPad(true);
+  const clip = state.pads[pad];
+  out.pad = clip && { mode: clip.mode, seconds: rt[pad].buffer && +rt[pad].buffer.duration.toFixed(2), loopEnd: clip.loop && +clip.loop.end.toFixed(2), keys: keysMode };
+  playNote(pad, 67, 1);
+  await new Promise((r) => setTimeout(r, 200));
+  out.notePlays = keyVoices.has(67);
+  stopNote(67, true);
+  setKeysMode(false);
+  liveSetLoop(false);
+  // Equal chops of the first take onto what is left of the page.
+  await liveSelectTake(take.id);
+  $('liveChopMode').value = 'equal';
+  out.chopped = await liveChop();
+  // Tidy up: delete both takes.
+  const realConfirm = window.confirm;
+  window.confirm = () => true;
+  await liveDeleteTake();
+  await liveDeleteTake();
+  window.confirm = realConfirm;
+  out.takesLeft = liveTakes().length - before;
+  showSourceTab('video');
+  return out;
+};

@@ -133,3 +133,33 @@ body.allPads #padMode, body.allPads #padGain { outline: 1px solid var(--accent);
 input[type=range] { accent-color: var(--accent); width: 90px; }
 
 #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: #2b1310; border: 1px solid var(--accent); color: #fff; padding: 9px 14px; border-radius: 8px; max-width: 70vw; white-space: pre-wrap; z-index: 10; }
+
+/* Video / Live tabs over the source panel; the viewer stays in both. */
+#srcTabs { gap: 4px; }
+.srcTab { padding: 5px 14px; }
+.srcTab.on { background: var(--accent); border-color: var(--accent); color: #140600; font-weight: 600; }
+body.liveTab #sourcePanel .videoOnly { display: none; }
+body.liveTab #viewer { flex: 1 1 0; min-height: 90px; }
+body.liveTab #playBtn, body.liveTab #timeLabel, body.liveTab .transport .rate { display: none; }
+#livePanel { display: flex; flex-direction: column; gap: 8px; flex: none; }
+#livePanel .spacer { flex: 1; }
+#livePanel label { display: flex; align-items: center; gap: 5px; }
+#liveTime { min-width: 62px; color: var(--dim); }
+body.liveRec #liveRecBtn { background: #7a1420; border-color: #ff3b4e; color: #fff; }
+body.liveRec #liveTime { color: #ff3b4e; }
+body.liveRec #sourcePanel { border-color: #ff3b4e; }
+#liveStrips { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; max-height: 200px; flex: none; }
+.strip { display: flex; align-items: center; gap: 6px; }
+.strip button { padding: 4px 9px; }
+.strip .arm { color: var(--dim); }
+.strip.armed .arm { background: #7a1420; border-color: #ff3b4e; color: #fff; }
+.strip .sname { width: 110px; padding: 4px 7px; }
+.strip .sdev { flex: 1; min-width: 0; padding: 4px 7px; }
+.strip .sch { flex: none; padding: 4px 7px; }
+.strip.missing .sdev { color: #ff8a73; }
+.strip .meter { position: relative; width: 120px; height: 10px; background: #0c0d10; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; flex: none; }
+.strip .lvl { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, var(--ok) 0 70%, #e8c547 70% 90%, #ff3b4e 90%); background-size: 120px 100%; }
+.strip.clip .meter { border-color: #ff3b4e; box-shadow: 0 0 6px #ff3b4e; }
+#liveTakes { flex: 1; }
+#liveTakeName { width: 170px; }
+#liveWave { width: 100%; height: 90px; flex: none; background: #0c0d10; border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; display: block; }

@@ -126,7 +126,10 @@ async function cutClip({ sourceFile, sourceId, start, end, name }) {
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-g', '12', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', video]);
   // Uncompressed audio beside it: decoded into memory for low-latency, sample-accurate pad playback.
-  await run(ffmpegPath, ['-y', '-v', 'error', '-ss', ss, '-i', sourceFile, '-t', t, '-vn', '-ac', '2', '-ar', '48000', wav]);
+  // A live take keeps its recording as a WAV beside its mp4, so its pads are cut from that, losslessly.
+  const takeWav = sourceFile.replace(/\.mp4$/, '.wav');
+  const audioIn = fs.existsSync(takeWav) ? takeWav : sourceFile;
+  await run(ffmpegPath, ['-y', '-v', 'error', '-ss', ss, '-i', audioIn, '-t', t, '-vn', '-ac', '2', '-ar', '48000', wav]);
   await run(ffmpegPath, ['-y', '-v', 'error', '-ss', ss, '-i', sourceFile, '-frames:v', '1', '-vf', 'scale=320:-2', thumb]).catch(() => {});
 
   return {
@@ -434,6 +437,30 @@ async function saveRecording(bytes, title) {
   return { id, title: title || 'Recording', file, url: fileUrl(file), created: Date.now() };
 }
 
+// Saves a live take (a WAV recorded from the audio interface) as a library source: the WAV itself,
+// and an mp4 of its moving waveform with the sound, so the take works everywhere a video does
+// (the source viewer, Cut to pad, Auto cut, the decks, Record output).
+async function saveTake(bytes, { name, duration } = {}) {
+  const id = `live_${Date.now().toString(36)}`;
+  const wav = path.join(libraryDir, `${id}.wav`);
+  const file = path.join(libraryDir, `${id}.mp4`);
+  await fs.promises.writeFile(wav, Buffer.from(bytes));
+  try {
+    await run(ffmpegPath, ['-y', '-v', 'error', '-i', wav, '-filter_complex',
+      '[0:a]aformat=channel_layouts=mono,showwaves=s=1280x720:mode=cline:rate=30:colors=0xff5a36:scale=sqrt,format=yuv420p[v]',
+      '-map', '[v]', '-map', '0:a', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-g', '12',
+      '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', file]);
+  } catch (e) {
+    fs.rmSync(wav, { force: true });
+    throw e;
+  }
+  return { id, title: name || 'Take', duration: Number(duration) || 0, file, url: fileUrl(file), wav, live: true, created: Date.now() };
+}
+
+function removeSourceFiles(id) {
+  for (const ext of ['mp4', 'wav']) fs.rmSync(path.join(libraryDir, `${safeId(id)}.${ext}`), { force: true });
+}
+
 function removeClipFiles(clipId) {
   const id = safeId(clipId);
   for (const ext of ['mp4', 'wav', 'jpg']) fs.rmSync(path.join(clipsDir, `${id}.${ext}`), { force: true });
@@ -445,7 +472,9 @@ function registerIpc() {
   const guard = (fn) => (DEMO ? () => undefined : fn);
   ipcMain.handle('state:save', guard((_e, state) => saveState(state)));
   ipcMain.handle('source:add', guard((_e, url) => addSource(url)));
-  ipcMain.handle('source:remove', guard((_e, id) => fs.rmSync(path.join(libraryDir, `${safeId(id)}.mp4`), { force: true })));
+  ipcMain.handle('source:remove', guard((_e, id) => removeSourceFiles(id)));
+  ipcMain.handle('live:save', guard((_e, bytes, meta) => saveTake(bytes, meta)));
+  ipcMain.handle('live:audio', (_e, id) => fs.promises.readFile(path.join(libraryDir, `${safeId(id)}.wav`)));
   ipcMain.handle('clip:cut', guard((_e, opts) => cutClip(opts)));
   ipcMain.handle('source:hits', (_e, opts) => findHits(opts));
   ipcMain.handle('yt:search', (_e, q) => searchYoutube(q));
@@ -537,8 +566,8 @@ async function runDemo() {
 }
 
 function createWindow() {
-  // Web MIDI needs an explicit grant in Electron.
-  const allow = new Set(['midi', 'midiSysex']);
+  // Web MIDI and the audio interface's inputs (getUserMedia) need an explicit grant in Electron.
+  const allow = new Set(['midi', 'midiSysex', 'media', 'audioCapture']);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
 
@@ -576,6 +605,7 @@ function createWindow() {
         const body = fs.readFileSync(process.env.SMOKE_JS, 'utf8');
         const res = await win.webContents.executeJavaScript(`(async (src) => { ${body} })(${JSON.stringify(src)})`);
         console.log('SMOKE_JS', JSON.stringify(res));
+        if (process.env.SMOKE_SHOT) fs.writeFileSync(process.env.SMOKE_SHOT, (await win.webContents.capturePage()).toPNG());
         await new Promise((r) => setTimeout(r, 600));
         return app.exit(0);
       }
@@ -622,6 +652,13 @@ function createWindow() {
         })()`);
         console.log('SMOKE_FILTER', JSON.stringify(flt));
         if (!(flt.up[0] > 2000) || !(flt.down[1] < 250) || !(flt.open[0] < 30 && flt.open[1] > 15000)) errors++;
+        // Live tab, on Chromium's fake microphone: record 1.5 s, crop 0.8 s, loop it on a pad and the keys, chop, delete.
+        const lv = await win.webContents.executeJavaScript('window.__smokeLive()');
+        console.log('SMOKE_LIVE', JSON.stringify(lv));
+        if (!lv.devices || !lv.recording || !lv.take || !lv.take.added || !lv.take.selected || !(lv.take.seconds > 1.2 && lv.take.seconds < 2.2)
+          || !(Math.abs(lv.take.decoded - lv.take.seconds) < 0.05) || !(Math.abs(lv.crop - 0.8) < 0.03) || !lv.previewLooping
+          || !lv.pad || lv.pad.mode !== 'loop' || !(Math.abs(lv.pad.seconds - 0.8) < 0.05) || !lv.pad.keys || !lv.notePlays
+          || !(lv.chopped > 0) || lv.takesLeft !== 0) errors++;
         const finals = fs.readdirSync(recordingsDir).filter((f) => f.endsWith('.mp4'));
         console.log('SMOKE_FILES', JSON.stringify(finals.map((f) => [f, fs.statSync(path.join(recordingsDir, f)).size])));
         const ws = auto.wholeSong;
@@ -661,6 +698,9 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // muted video and animation frames in a covered window, which freezes the picture and loop sync).
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
+// Smoke runs record from Chromium's fake microphone, never the real audio interface
+// (SMOKE_REAL_INPUTS=1 lets a SMOKE_JS probe see the real inputs).
+if (process.argv.includes('--smoke') && !process.env.SMOKE_REAL_INPUTS) app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 // Chromium allows about 75 media players per page; many pages of pads plus the decks can pass that.
 app.commandLine.appendSwitch('max-web-media-player-count', '2000');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');

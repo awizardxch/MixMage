@@ -34,7 +34,7 @@ the user plainly which judgments are measured and which are theirs to make by ea
 | Hearing whether the added kick is on the band | `node scripts/sync-check.js <render> <song> <beats.json> <from> <to>`: matched-filters the beat box's kick in the render against the song's tracked beats; in sync = median within ~5 ms, most beats within 15 ms |
 | Hearing whether the added parts are subtle | `node scripts/compare-mix.js <remix> <original> <from> <to> [originalTimeAtFrom]`: each band's share of the total in the original and the remix over the same music. Subtle = low bands within +2 dB, the rest within 1.5 dB; mids losing share means the added beat buries the voice and guitars. Give the last argument when the song repeats itself, or it can match the wrong chorus |
 | Knowing when each lyric line is sung | `.venv-whisper/Scripts/python.exe scripts/lyrics-align.py <audio> <lyrics.txt> <out.json> medium`: local Whisper word times, then every line matched to them globally. `medium` timed all 58 lines of one song; on another it hallucinated "na-na" over a verse that `small` heard correctly, so run both and combine when scores are low. Never time a storyline by assuming four bars per four lines: that put the pictures on the wrong lines. Suno MP3s carry their lyrics in a `lyrics-eng` tag |
-| Finding a record's real tempo, or its acapella | `.venv-demucs/Scripts/demucs.exe -o demo/<folder>/stems <song>` splits it (htdemucs: drums, bass, vocals, other). Track beats on `drums.wav`, not the full mix: "Nothing Stays at Zero" reads a false 112 BPM whole and 139.65 (96% agreement) from its drum stem. A wrong tempo is why two records clash |
+| Finding a record's real tempo, or its acapella | `.venv-demucs/Scripts/python.exe -m demucs -o demo/<folder>/stems <song>` splits it (htdemucs: drums, bass, vocals, other). Track beats on `drums.wav`, not the full mix: "Nothing Stays at Zero" reads a false 112 BPM whole and 139.65 (96% agreement) from its drum stem. A wrong tempo is why two records clash |
 | Watching for dark, washed-out, frozen or flashing picture | `node scripts/check-video.js <video>`: DARK/WASHED/FROZEN stretches and the worst flashes per second (over 3 fails) |
 | Hearing a flam | `node scripts/beat-phase.js <file> <bpm> <from> <to>`: folds low-band onsets over the beat; one peak = added drums land with the song, two = they don't |
 
@@ -377,8 +377,12 @@ the house-set style. They are different traditions; do not mix them in one short
 
 `SMOKE_SRC=<a synthetic mp4> npx electron . --smoke` must end with `SMOKE_DONE errors 0` (the
 earlier `SMOKE ... errors` line is printed before most checks run; only `SMOKE_DONE` is the verdict). Run it after any
-change under `src/`. Synthetic test videos are made with ffmpeg `lavfi` (`testsrc` plus a gated
-`sine`); never test against the user's library except through `READONLY_LIBRARY=1 SMOKE_JS=<script>`.
+change under `src/`. Synthetic test videos are made with ffmpeg `lavfi`: 8 s of `testsrc` plus a `sine` gated to a 120 BPM click (`volume='if(lt(mod(t,0.5),0.08),1,0)':eval=frame`); a longer clip overfills the page checks and `__smokeAuto` throws `setting 'mode'`.
+Never test against the user's library except through `READONLY_LIBRARY=1 SMOKE_JS=<script>`.
+The smoke run records the Live tab from Chromium's fake microphone (`SMOKE_LIVE`); add
+`SMOKE_REAL_INPUTS=1` to a `SMOKE_JS` probe to see the real audio interface (it still saves into the
+throwaway folder). Live takes are sources with `live: true`, a `<id>.wav` beside their `<id>.mp4` in
+`library/`; Cut to pad reads the WAV, not the mp4's AAC.
 
 ## Reporting back
 

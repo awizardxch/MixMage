@@ -1,0 +1,40 @@
+// Records one input device (two channels) on the audio thread while armed. Blocks are gathered and
+// posted to the page in chunks; 'stop' flushes the rest and answers { done: true }.
+class MixmageTap extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.on = false;
+    this.blocks = [];
+    this.frames = 0;
+    this.port.onmessage = (e) => {
+      if (e.data === 'start') { this.blocks = []; this.frames = 0; this.on = true; }
+      else if (e.data === 'stop') { this.flush(); this.on = false; this.port.postMessage({ done: true }); }
+    };
+  }
+
+  flush() {
+    if (!this.frames) return;
+    const chans = [0, 1].map((c) => {
+      const a = new Float32Array(this.frames);
+      let o = 0;
+      for (const b of this.blocks) { a.set(b[c] || b[0], o); o += b[0].length; }
+      return a;
+    });
+    this.port.postMessage({ chunk: chans }, chans.map((a) => a.buffer));
+    this.blocks = [];
+    this.frames = 0;
+  }
+
+  process(inputs) {
+    const inp = inputs[0];
+    if (this.on) {
+      // An input with nothing arriving yet still counts as silence, so devices recorded together stay aligned.
+      const block = inp && inp.length ? inp.map((c) => c.slice()) : [new Float32Array(128)];
+      this.blocks.push(block);
+      this.frames += block[0].length;
+      if (this.frames >= 16384) this.flush();
+    }
+    return true;
+  }
+}
+registerProcessor('mixmage-tap', MixmageTap);

@@ -23,12 +23,16 @@
 
   <main>
     <section id="sourcePanel">
-      <div class="row">
+      <div id="srcTabs" class="row">
+        <button class="srcTab on" data-tab="video" title="Sample videos: fetch, mark, cut to pads">🎬 Video</button>
+        <button class="srcTab" data-tab="live" title="Record your instruments from the audio interface, then crop, loop and play the takes">🎙️ Live</button>
+      </div>
+      <div class="row videoOnly">
         <select id="sourceSelect" title="Fetched videos"></select>
         <button id="removeSourceBtn" title="Remove this video from the library">Remove</button>
       </div>
       <div class="videoBox" id="viewer"><video id="srcVideo" preload="auto"></video><div id="srcEmpty" class="empty">Fetch a video to start sampling</div><div id="viewerLabel"></div></div>
-      <div id="timeline" title="Click to seek"><div id="selRange"></div><div id="playhead"></div></div>
+      <div id="timeline" class="videoOnly" title="Click to seek"><div id="selRange"></div><div id="playhead"></div></div>
       <div class="row transport">
         <button id="playBtn" title="Space">Play</button>
         <span id="timeLabel" class="mono">0:00.00 / 0:00.00</span>
@@ -37,13 +41,13 @@
         <button id="fxMore" title="Choose effects one by one: beat effects, looks, compositions">Effects ▾</button>
         <div id="fxPanel" hidden></div>
       </div>
-      <div class="row marks">
+      <div class="row marks videoOnly">
         <button id="inBtn" title="I">Set In</button><span id="inLabel" class="mono">–</span>
         <button id="outBtn" title="O">Set Out</button><span id="outLabel" class="mono">–</span>
         <button id="previewBtn" title="P">Preview</button>
         <button id="cutBtn" class="primary" title="Enter: cut In→Out to the selected pad">Cut to pad</button>
       </div>
-      <div class="row">
+      <div class="row videoOnly">
         <select id="autoMode" title="How Auto cut chooses slice points">
           <option value="hits">Slice on hits</option>
           <option value="equal">Equal slices</option>
@@ -58,9 +62,45 @@
         </select>
         <button id="autoBtn" title="Chop In→Out (or the whole video) onto empty pads">Auto cut to pads</button>
       </div>
-      <div class="row">
+      <div class="row videoOnly">
         <button id="armBtn" title="` (backquote): while armed, hold a pad to record from the playing video, release to stop">● Record to pads</button>
         <span id="armHint" class="hint">Arm, then hold a pad while the video plays.</span>
+      </div>
+      <div id="livePanel" hidden>
+        <div class="row">
+          <button id="liveRecBtn" class="primary" title="Record every armed input; press again to stop. Each armed input becomes its own take.">● Record take</button>
+          <span id="liveTime" class="mono">0:00.00</span>
+          <label class="hint" title="When a take stops, cut it straight onto a pad"><input id="liveToPad" type="checkbox"> Take → pad</label>
+          <button id="liveLearnBtn">Learn record button</button>
+          <span class="spacer"></span>
+          <button id="liveAddStrip" title="Add another input strip">+ Input</button>
+          <button id="liveRescan" title="Look for audio inputs again">↻</button>
+        </div>
+        <div id="liveStrips"></div>
+        <div class="row">
+          <select id="liveTakes" title="Your takes, newest first"></select>
+          <input id="liveTakeName" type="text" maxlength="40" placeholder="Take name" spellcheck="false">
+          <button id="liveDelTake" title="Delete this take">Delete</button>
+        </div>
+        <canvas id="liveWave" title="Drag to select (crop or loop it); drag a white edge to adjust; click to place the cursor; double-click to clear"></canvas>
+        <div class="row">
+          <button id="livePlayBtn" title="Space: play the selection, or the take from the cursor">▶ Play</button>
+          <button id="liveLoopBtn" title="Loop the selection while playing; a take sent to a pad with Loop on loops there too">Loop</button>
+          <button id="liveFitBtn" title="Snap the selection to whole beats, starting on the first hit">Fit to beats</button>
+          <span id="liveSelLabel" class="mono hint"></span>
+        </div>
+        <div class="row">
+          <button id="liveToPadBtn" class="primary" title="Cut the selection (or the whole take) onto the selected pad, or the first empty one">To pad</button>
+          <button id="liveToKeysBtn" title="To pad, then play it across the keyboard keys by semitone">To keys</button>
+          <button id="liveCropBtn" title="Keep only the selection, as a new take (the original stays)">Crop to new take</button>
+          <select id="liveChopMode" title="How Chop slices the take">
+            <option value="hits">Chop on hits</option>
+            <option value="equal">Equal chops</option>
+            <option value="sounds">Find sounds</option>
+          </select>
+          <button id="liveChopBtn" title="Chop the selection (or the whole take) across this page's empty pads">Chop to pads</button>
+          <button id="liveOpenBtn" title="Open the take in the Video tab (In/Out, Record to pads, decks)">Open in Video tab</button>
+        </div>
       </div>
     </section>
 
@@ -125,5 +165,6 @@
   <script src="decks.js"></script>
   <script src="fx.js"></script>
   <script src="beat.js"></script>
+  <script src="live.js"></script>
 </body>
 </html>

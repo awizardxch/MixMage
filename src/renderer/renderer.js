@@ -1115,6 +1115,7 @@ function setLearningPage(step) {
 
 // Returns true when the message was a page control (or was consumed by learning one).
 function pageControl(key) {
+  if (!learningPage && typeof liveMidi === 'function' && liveMidi(key)) return true; // live.js: the take record button
   if (learningPage) {
     const other = learningPage === 'prev' ? 'next' : 'prev';
     if (state.midiActions[other] === key) delete state.midiActions[other];
@@ -1376,7 +1377,7 @@ function wire() {
       trigger(pad, 1);
       return;
     }
-    if (k === ' ') { e.preventDefault(); togglePlay(); }
+    if (k === ' ') { e.preventDefault(); if (document.body.classList.contains('liveTab')) livePlay(); else togglePlay(); }
     else if (k === '[' || k === 'pageup') { e.preventDefault(); setPage(page - 1); }
     else if (k === ']' || k === 'pagedown') { e.preventDefault(); setPage(page + 1); }
     else if (k === 'i') $('inBtn').click();
@@ -1442,7 +1443,7 @@ async function init() {
   const loaded = await window.api.load();
   const saved = loaded.pads || [];
   const total = Math.max(1, Math.ceil(saved.length / N)) * N; // whole pages
-  state = { sources: loaded.sources || [], pads: Array.from({ length: total }, (_, i) => saved[i] || null), midiMap: loaded.midiMap || {}, midiActions: loaded.midiActions || {}, decks: loaded.decks || [], recordings: loaded.recordings || [], xfade: loaded.xfade, blend: loaded.blend, fx: loaded.fx };
+  state = { sources: loaded.sources || [], pads: Array.from({ length: total }, (_, i) => saved[i] || null), midiMap: loaded.midiMap || {}, midiActions: loaded.midiActions || {}, decks: loaded.decks || [], recordings: loaded.recordings || [], xfade: loaded.xfade, blend: loaded.blend, fx: loaded.fx, live: loaded.live };
   setBlend(typeof state.blend === 'number' ? state.blend : 0.25);
   state.levelMatch = loaded.levelMatch !== false;
   setLevelMatch(state.levelMatch);
@@ -1458,6 +1459,7 @@ async function init() {
   initDecks(); // decks.js
   initFx(); // fx.js
   initBeat(); // beat.js
+  initLive(); // live.js
   // Then the clips, a few at a time, starting with the page on screen.
   const queue = Array.from({ length: total }, (_, i) => i).filter((i) => state.pads[i]);
   const loader = async () => { while (queue.length) await loadPad(queue.shift()); };
