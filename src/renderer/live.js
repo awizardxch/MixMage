@@ -124,6 +124,7 @@ async function liveWire() {
     r.rec = ctx.createGain();
     r.rec.gain.value = monGains(cfg).rec;
     r.node.connect(r.rec).connect(mixDest);
+    r.rec.connect(linkBus());
   }
   for (const dev of [...live.opened.values()]) if (!used.has(dev.deviceId)) liveClose(dev);
   liveRenderStrips();
@@ -135,6 +136,43 @@ async function liveWire() {
 function monGains(cfg) {
   const speakers = cfg.monitor === true;
   return { mon: speakers && !live.asio ? 1 : 0, rec: cfg.monitor === 'rec' || (speakers && live.asio) ? 1 : 0 };
+}
+
+// ---------- direct link to XCaster ----------
+// XCaster (Aux 1 → "Mixmage (direct link)") connects to a local pipe Mixmage serves, and gets the full
+// mix (what Record output records: the limiter's output plus Rec-only inputs) straight from the audio
+// thread: no virtual cable, no Windows output and input in between. Sent only while it is connected.
+const link = { bus: null, node: null, clients: 0, starting: null };
+
+function linkBus() {
+  if (!link.bus) {
+    link.bus = ctx.createGain();
+    limiter.connect(link.bus);
+  }
+  return link.bus;
+}
+
+async function linkSet(clients) {
+  link.clients = clients;
+  if (clients && !link.node) {
+    link.starting = link.starting || (async () => {
+      await liveWorklet();
+      const node = new AudioWorkletNode(ctx, 'mixmage-send', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
+      const z = ctx.createGain();
+      z.gain.value = 0;
+      linkBus().connect(node);
+      node.connect(z).connect(ctx.destination);
+      node.port.onmessage = (e) => window.api.linkSend(e.data.buffer, ctx.sampleRate);
+      link.node = node;
+    })();
+    await link.starting;
+  }
+  if (link.node) link.node.port.postMessage({ on: link.clients > 0 });
+  const el = $('linkStatus');
+  if (el) {
+    el.classList.toggle('on', link.clients > 0);
+    el.textContent = link.clients ? '🔗 XCaster linked' : '🔗 XCaster';
+  }
 }
 
 // ---------- ASIO monitoring ----------
@@ -245,16 +283,21 @@ function asioRender() {
 
 function wireAsio() {
   window.api.onAsio(asioOnEvent);
+  const onLink = (m) => linkSet(m.clients).catch((e) => toast(`XCaster link: ${e.message}`));
+  window.api.onLink(onLink);
+  window.api.linkState().then(onLink); // a client that connected before this page loaded
   $('monEngine').addEventListener('change', (e) => { asioPrefs().driver = e.target.value; saveAudioPrefs(); asioConnect(); });
   $('asioBuf').addEventListener('change', (e) => { asioPrefs().buffer = Number(e.target.value); saveAudioPrefs(); asioConnect(); });
   $('asioOut').addEventListener('change', (e) => { asioPrefs().out = Number(e.target.value); saveAudioPrefs(); asioApply(); });
   $('asioPanel').addEventListener('click', () => window.api.asioSend('panel'));
 }
 
+const liveWorklet = () => live.worklet || (live.worklet = ctx.audioWorklet.addModule('live-worklet.js'));
+
 function liveStart() {
   if (!live.ready) {
     live.ready = (async () => {
-      await ctx.audioWorklet.addModule('live-worklet.js');
+      await liveWorklet();
       await liveScan();
       const cfg = liveCfg();
       if (!cfg.strips.length) { cfg.strips = liveDefaultStrips(); save(); }

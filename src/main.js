@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, Menu, session, shell } = require('electron'
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
+const net = require('net');
 const { pathToFileURL } = require('url');
 
 // Demo mode (DEMO_JS=<script> DEMO_OUT=<folder>): opens the real library read-only, runs a scripted
@@ -479,6 +480,9 @@ function registerIpc() {
   ipcMain.handle('source:remove', guard((_e, id) => removeSourceFiles(id)));
   ipcMain.handle('live:save', guard((_e, bytes, meta) => saveTake(bytes, meta)));
   ipcMain.handle('live:audio', (_e, id) => fs.promises.readFile(path.join(libraryDir, `${safeId(id)}.wav`)));
+  ipcMain.on('link:pcm', (_e, buf, rate) => linkSend(buf, rate));
+  ipcMain.handle('link:pipe', () => LINK_PIPE);
+  ipcMain.handle('link:state', () => ({ clients: linkClients.size }));
   ipcMain.handle('asio:list', () => asioList());
   ipcMain.handle('asio:start', (e, opts) => asioStart(e.sender, opts || {}));
   ipcMain.handle('asio:send', (_e, line) => { if (asio && /^(gain \d+ \d+ [\d.]+|mute|panel)$/.test(line)) asio.stdin.write(`${line}\n`); });
@@ -628,6 +632,46 @@ function asioStart(sender, { driver, buffer }) {
 }
 app.on('will-quit', asioStop);
 
+// ---------- direct link to XCaster ----------
+// A local pipe: XCaster connects and reads packets of the mix, each a 16-byte header ("MXL1", sample
+// rate, frames, channels; little-endian u32) then frames × channels float32, interleaved. Smoke runs
+// use their own pipe, so a test never meets a running Mixmage or XCaster.
+const LINK_PIPE = process.env.MIXMAGE_LINK_PIPE
+  || (process.argv.includes('--smoke') ? `\\\\.\\pipe\\mixmage-link-smoke-${process.pid}` : '\\\\.\\pipe\\mixmage-link');
+const linkClients = new Set();
+let linkServer = null;
+
+function linkNotify() {
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('link', { clients: linkClients.size });
+}
+
+function linkListen() {
+  linkServer = net.createServer((sock) => {
+    sock.setNoDelay(true);
+    linkClients.add(sock);
+    linkNotify();
+    const drop = () => { if (linkClients.delete(sock)) linkNotify(); };
+    sock.on('close', drop);
+    sock.on('error', drop);
+    sock.on('data', () => {}); // nothing is read from clients
+  });
+  linkServer.on('error', (e) => console.warn('XCaster link:', e.message)); // another Mixmage already serves it
+  linkServer.listen(LINK_PIPE);
+}
+
+function linkSend(buf, rate) {
+  if (!linkClients.size || !buf) return;
+  const body = Buffer.from(buf);
+  const head = Buffer.alloc(16);
+  head.write('MXL1', 0, 'ascii');
+  head.writeUInt32LE(rate >>> 0, 4);
+  head.writeUInt32LE(body.length / 8, 8);
+  head.writeUInt32LE(2, 12);
+  const pkt = Buffer.concat([head, body]);
+  // A client that stops reading is skipped rather than buffered without end.
+  for (const s of linkClients) if (s.writableLength < 1 << 20) s.write(pkt);
+}
+
 function createWindow() {
   // Web MIDI and the audio interface's inputs (getUserMedia) need an explicit grant in Electron.
   const allow = new Set(['midi', 'midiSysex', 'media', 'audioCapture']);
@@ -753,6 +797,26 @@ function createWindow() {
         await new Promise((r) => setTimeout(r, 600));
         console.log('SMOKE_MENU', JSON.stringify(win.lastContextMenu));
         if (!win.lastContextMenu || !win.lastContextMenu.editable || !win.lastContextMenu.paste) errors++;
+        // The XCaster link: a pipe client gets the mix as MXL1 packets.
+        const linked = await new Promise((resolve) => {
+          const c = net.connect(LINK_PIPE);
+          let b = Buffer.alloc(0), packets = 0, rate = 0, bad = false;
+          c.on('data', (d) => {
+            b = Buffer.concat([b, d]);
+            while (b.length >= 16) {
+              if (b.toString('ascii', 0, 4) !== 'MXL1') { bad = true; break; }
+              const len = 16 + b.readUInt32LE(8) * b.readUInt32LE(12) * 4;
+              if (b.length < len) break;
+              rate = b.readUInt32LE(4);
+              packets++;
+              b = b.subarray(len);
+            }
+          });
+          c.on('error', () => resolve(null));
+          setTimeout(() => { c.destroy(); resolve({ packets, rate, bad }); }, 2000);
+        });
+        console.log('SMOKE_LINK', JSON.stringify(linked));
+        if (!linked || linked.bad || linked.packets < 50 || !linked.rate) errors++;
         const finals = fs.readdirSync(recordingsDir).filter((f) => f.endsWith('.mp4'));
         console.log('SMOKE_FILES', JSON.stringify(finals.map((f) => [f, fs.statSync(path.join(recordingsDir, f)).size])));
         const ws = auto.wholeSong;
@@ -802,6 +866,7 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.whenReady().then(() => {
   initDirs();
   registerIpc();
+  linkListen();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

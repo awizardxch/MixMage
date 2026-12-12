@@ -150,6 +150,8 @@ body.liveTab #sourcePanel { overflow-y: auto; }
 #audioRow .asioOnly { display: none; flex: none; padding: 4px 6px; }
 #audioRow.asio .asioOnly { display: inline-block; }
 #audioRow.asio #audioDelay { color: var(--ok); }
+#linkStatus { font-size: 12px; }
+#linkStatus.on { color: var(--ok); }
 #metroRow { gap: 6px; }
 #metroRow select, #metroRow input[type=number] { flex: none; padding: 4px 6px; }
 #metroRow #metroBpm { width: 70px; }

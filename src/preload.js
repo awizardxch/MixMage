@@ -23,6 +23,10 @@ contextBridge.exposeInMainWorld('api', {
   asioSend: (line) => ipcRenderer.invoke('asio:send', line),
   asioStop: () => ipcRenderer.invoke('asio:stop'),
   onAsio: (cb) => ipcRenderer.on('asio', (_e, m) => cb(m)),
+  linkSend: (buf, rate) => ipcRenderer.send('link:pcm', buf, rate),
+  onLink: (cb) => ipcRenderer.on('link', (_e, m) => cb(m)),
+  linkState: () => ipcRenderer.invoke('link:state'),
+  linkPipe: () => ipcRenderer.invoke('link:pipe'),
   openFolder: () => ipcRenderer.invoke('folder:open'),
   onProgress: (cb) => ipcRenderer.on('progress', (_e, d) => cb(d)),
 });

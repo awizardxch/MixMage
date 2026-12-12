@@ -73,6 +73,20 @@ It is a small native helper, `bin/mixmage-asio.exe`, built from `native/asio-mon
 Visual Studio C++ build tools (`npm run asio`; `npm run dist` builds it first). ASIO is a trademark
 of Steinberg Media Technologies GmbH.
 
+### Direct link to XCaster
+
+[XCaster](https://github.com/awizardxch/xCaster) (the X Spaces host) can take Mixmage's whole mix
+straight from Mixmage: in XCaster pick **Aux 1 → Mixmage (direct link)**. The audio row's
+**🔗 XCaster** lights up while it is connected. It carries what Record output records (the limiter's
+output and inputs on *Rec only*), taken from the audio thread, so there is no virtual cable and no
+Windows output and input in between: about 45 ms from Mixmage to XCaster's mixer, against 142 ms
+through VB-Cable on the same machine. Mixmage sends only while XCaster is connected.
+
+The link is a local pipe, `\\.\pipe\mixmage-link` (`MIXMAGE_LINK_PIPE` overrides it), that Mixmage
+serves. Each packet is a 16-byte header, `MXL1` then the sample rate, frame count and channel count
+as little-endian u32, followed by frames × channels float32 samples, interleaved. Any program can
+read it the same way.
+
 ## Building the Windows app
 
 ```
