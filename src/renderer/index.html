@@ -87,11 +87,26 @@
           <input id="liveTakeName" type="text" maxlength="40" placeholder="Take name" spellcheck="false">
           <button id="liveDelTake" title="Delete this take">Delete</button>
         </div>
-        <canvas id="liveWave" title="Drag to select (crop or loop it); drag a white edge to adjust; click to place the cursor; double-click to clear"></canvas>
+        <canvas id="liveWave" title="Drag to select (crop or loop it); drag a white edge to adjust; click to place the cursor; double-click to clear. Edges snap to bar lines: hold Shift for beats, Alt for no snap."></canvas>
+        <div class="row" id="gridRow">
+          <button id="gridSnapBtn" class="on" title="Snap the selection to bar lines (hold Shift for beats, Alt for none)">Snap to bars</button>
+          <span class="hint">Bar 1</span>
+          <button id="gridEarlier" title="Move bar 1 a beat earlier">◀</button>
+          <button id="gridLater" title="Move bar 1 a beat later">▶</button>
+          <button id="gridHere" title="Make the beat nearest the cursor (or the selection's start) bar 1">Bar 1 at cursor</button>
+          <label class="hint" title="Type the tempo to lay a steady grid from bar 1">BPM <input id="gridBpm" type="number" step="0.1" min="30" max="300"></label>
+          <button id="gridHalf" title="Half time: every other beat">÷2</button>
+          <button id="gridDouble" title="Double time: a beat between every two">×2</button>
+          <select id="gridPerBar" title="Beats in a bar">
+            <option value="2">2/4</option><option value="3">3/4</option><option value="4">4/4</option><option value="5">5/4</option><option value="6">6/4</option><option value="7">7/4</option>
+          </select>
+          <button id="gridDetect" title="Find the beat again, from the recording">Re-detect</button>
+          <span id="gridLabel" class="hint"></span>
+        </div>
         <div class="row">
           <button id="livePlayBtn" title="Space: play the selection, or the take from the cursor">▶ Play</button>
           <button id="liveLoopBtn" title="Loop the selection while playing; a take sent to a pad with Loop on loops there too">Loop</button>
-          <button id="liveFitBtn" title="Snap the selection to whole beats, starting on the first hit">Fit to beats</button>
+          <button id="liveFitBtn" title="Fit the selection (or the bar under the cursor) to whole bars, and loop it">Fit to bars</button>
           <span id="liveSelLabel" class="mono hint"></span>
         </div>
         <div class="row">

@@ -17,6 +17,8 @@ const live = {
   cursor: 0,
   player: null,           // { src, gain, t0, a, b, loop }
   loop: false,
+  snap: true,             // selection edges snap to bar lines
+  peaks: null,            // the waveform's peaks, kept per width
   fit: null,              // the loop "Fit to beats" found: { beats, bpm }
 };
 
@@ -363,7 +365,9 @@ async function liveSelectTake(id) {
     }
   }
   liveRenderTakes();
+  liveRenderGrid();
   liveDraw();
+  if (live.take && !live.take.source.grid) liveFindGrid(live.take.source);
 }
 
 const liveRange = () => {
@@ -393,6 +397,155 @@ async function liveDeleteTake() {
   if (next) await liveSelectTake(next.id); else { liveRenderTakes(); liveDraw(); }
 }
 
+// ---------- the bar grid ----------
+// A take's grid is every beat, tracked (src/beats.js), so it follows a player who speeds up or slows
+// down, plus which beat is bar 1: source.grid = { beats: [s…], first, perBar, bpm, auto }. Beats are
+// carried on at the edge tempo to cover the whole take. Each fix (bar 1, ÷2, ×2, BPM) is saved with it.
+const gridJobs = new Map();
+
+function extendBeats(beats, dur) {
+  const out = beats.slice();
+  let added = 0;
+  if (out.length < 2) return { beats: out, added };
+  const p0 = out[1] - out[0];
+  while (out[0] - p0 > -0.002) { out.unshift(+(out[0] - p0).toFixed(4)); added++; }
+  const p1 = out[out.length - 1] - out[out.length - 2];
+  while (out[out.length - 1] + p1 < dur + 0.002) out.push(+(out[out.length - 1] + p1).toFixed(4));
+  return { beats: out, added };
+}
+
+// A steady grid at `bpm` with a beat on `anchor`, which becomes bar 1.
+function gridFixed(bpm, anchor, perBar, dur) {
+  const p = 60 / bpm;
+  let t0 = anchor;
+  let n = 0;
+  while (t0 - p > -0.002) { t0 -= p; n++; }
+  const beats = [];
+  for (let t = t0; t < dur + 0.002; t += p) beats.push(+t.toFixed(4));
+  return { beats, first: n, perBar, bpm, auto: false };
+}
+
+const gridBpm = (g) => (g.beats.length > 1 ? (60 * (g.beats.length - 1)) / (g.beats[g.beats.length - 1] - g.beats[0]) : g.bpm);
+const mod = (a, n) => ((a % n) + n) % n;
+// Bar lines: { t, n } where n = 1 is bar 1 (bars before it count 0, -1, …).
+function gridBars(g) {
+  const out = [];
+  for (let i = mod(g.first, g.perBar); i < g.beats.length; i += g.perBar) out.push({ t: g.beats[i], n: (i - g.first) / g.perBar + 1, i });
+  return out;
+}
+function nearestIndex(list, t) {
+  let best = -1;
+  for (let i = 0; i < list.length; i++) if (best < 0 || Math.abs(list[i] - t) < Math.abs(list[best] - t)) best = i;
+  return best;
+}
+
+async function liveFindGrid(source) {
+  if (gridJobs.has(source.id)) return gridJobs.get(source.id);
+  const job = (async () => {
+    $('gridLabel').textContent = 'Finding the beat…';
+    const file = source.wav || source.file;
+    const dur = source.duration || (live.take && live.take.source === source ? live.take.buffer.duration : 0);
+    const est = await window.api.bpm({ file, duration: dur }).catch(() => null);
+    const tr = await window.api.beats({ file, bpm: est || 120 }).catch(() => null);
+    if (tr && tr.beats.length >= 4) {
+      const { beats, added } = extendBeats(tr.beats, dur);
+      source.grid = { beats, first: tr.downbeat + added, perBar: 4, bpm: tr.bpm, auto: true };
+    } else if (est) source.grid = gridFixed(est, 0, 4, dur);
+    else source.grid = null;
+    if (source.grid) { source.bpm = gridBpm(source.grid); source.bpmChecked = true; }
+    save();
+    return source.grid;
+  })().finally(() => gridJobs.delete(source.id));
+  gridJobs.set(source.id, job);
+  const g = await job;
+  if (live.take && live.take.source === source) {
+    if (!g) toast('No steady beat found in this take. Type its BPM to draw a grid.');
+    liveAfterGridChange();
+  }
+  return g;
+}
+
+function liveRenderGrid() {
+  const g = live.take && live.take.source.grid;
+  for (const id of ['gridEarlier', 'gridLater', 'gridHere', 'gridHalf', 'gridDouble', 'gridPerBar']) $(id).disabled = !g;
+  for (const id of ['gridBpm', 'gridDetect', 'gridSnapBtn']) $(id).disabled = !live.take;
+  $('gridSnapBtn').classList.toggle('on', live.snap);
+  if (document.activeElement !== $('gridBpm')) $('gridBpm').value = g ? gridBpm(g).toFixed(1) : '';
+  $('gridPerBar').value = g ? String(g.perBar) : '4';
+  if (!gridJobs.has(live.take && live.take.source.id)) {
+    const bars = g ? gridBars(g).filter((b) => b.n >= 1).length : 0;
+    $('gridLabel').textContent = !live.take ? '' : g ? `${bars} bar${bars === 1 ? '' : 's'}${g.auto ? ' · tracked' : ' · steady'}` : 'No grid';
+  }
+}
+
+// After the grid moves: edges that were on bar lines follow them, and the loop length is re-read.
+function liveAfterGridChange() {
+  save();
+  live.fit = liveGridFit();
+  liveRenderGrid();
+  liveDraw();
+}
+
+function liveGridEdit(fn) {
+  const t = live.take;
+  if (!t || !t.source.grid) return;
+  fn(t.source.grid, t.buffer.duration);
+  t.source.bpm = gridBpm(t.source.grid);
+  liveAfterGridChange();
+}
+
+function liveShiftBar1(d) { liveGridEdit((g) => { g.first = Math.max(0, Math.min(g.beats.length - 1, g.first + d)); }); }
+function liveBar1AtCursor() { liveGridEdit((g) => { g.first = nearestIndex(g.beats, live.sel ? live.sel.a : live.cursor); }); }
+function liveDoubleTime() {
+  liveGridEdit((g) => {
+    const out = [];
+    g.beats.forEach((t, i) => { out.push(t); if (i + 1 < g.beats.length) out.push(+((t + g.beats[i + 1]) / 2).toFixed(4)); });
+    g.beats = out;
+    g.first *= 2;
+    g.bpm *= 2;
+  });
+}
+function liveHalfTime() {
+  liveGridEdit((g) => {
+    if (g.beats.length < 4) return;
+    const keep = mod(g.first, 2);
+    const out = g.beats.filter((_, i) => i % 2 === keep);
+    g.first = (g.first - keep) / 2;
+    g.beats = out;
+    g.bpm /= 2;
+  });
+}
+function liveSetBpm(v) {
+  const t = live.take;
+  if (!t || !(v >= 30 && v <= 300)) return liveRenderGrid();
+  const g = t.source.grid;
+  const anchor = g ? g.beats[g.first] : (live.sel ? live.sel.a : live.cursor);
+  t.source.grid = gridFixed(v, anchor, g ? g.perBar : 4, t.buffer.duration);
+  t.source.bpm = v;
+  liveAfterGridChange();
+}
+
+// Snapping: bar lines, or beats with Shift; Alt (or Snap off) leaves the point free.
+function liveSnap(t, e) {
+  const g = live.take && live.take.source.grid;
+  if (!g || !live.snap || (e && e.altKey)) return t;
+  const list = e && e.shiftKey ? g.beats : gridBars(g).map((b) => b.t);
+  const i = nearestIndex(list, t);
+  return i < 0 ? t : list[i];
+}
+
+// What the selection is on the grid: its beats and BPM, and its bars when both edges are bar lines.
+function liveGridFit() {
+  const g = live.take && live.take.source.grid;
+  if (!g || !live.sel) return null;
+  const ia = g.beats.findIndex((t) => Math.abs(t - live.sel.a) < 0.003);
+  const ib = g.beats.findIndex((t) => Math.abs(t - live.sel.b) < 0.003);
+  if (ia < 0 || ib <= ia) return null;
+  const beats = ib - ia;
+  const onBars = mod(ia - g.first, g.perBar) === 0 && beats % g.perBar === 0;
+  return { beats, bpm: (60 * beats) / (live.sel.b - live.sel.a), bars: onBars ? beats / g.perBar : null, fromBar: onBars ? (ia - g.first) / g.perBar + 1 : null };
+}
+
 // ---------- the take editor ----------
 function liveDraw() {
   const cv = $('liveWave');
@@ -411,12 +564,42 @@ function liveDraw() {
     g.fillStyle = 'rgba(255, 90, 54, .22)';
     g.fillRect(x(live.sel.a), 0, x(live.sel.b) - x(live.sel.a), h);
   }
-  const peaks = livePeaks(t.buffer, Math.floor(w));
+  const grid = t.source.grid;
+  if (grid) {
+    g.fillStyle = 'rgba(255, 255, 255, .09)';
+    for (const b of grid.beats) g.fillRect(Math.round(x(b)), 0, 1, h);
+  }
+  if (!live.peaks || live.peaks.buffer !== t.buffer || live.peaks.w !== Math.floor(w)) live.peaks = { buffer: t.buffer, w: Math.floor(w), data: livePeaks(t.buffer, Math.floor(w)) };
+  const peaks = live.peaks.data;
   g.fillStyle = '#ff5a36';
   for (let i = 0; i < peaks.length / 2; i++) {
     const lo = peaks[2 * i];
     const hi = peaks[2 * i + 1];
     g.fillRect(i, h / 2 - hi * h * 0.48, 1, Math.max(1, (hi - lo) * h * 0.48));
+  }
+  if (grid) {
+    // Bar lines over the waveform, numbered from bar 1; labels thin out when bars get narrow.
+    const bars = gridBars(grid);
+    const barPx = bars.length > 1 ? (x(bars[bars.length - 1].t) - x(bars[0].t)) / (bars.length - 1) : w;
+    let every = 1;
+    while (barPx * every < 26 * devicePixelRatio) every *= 2;
+    const fs = Math.round(10 * devicePixelRatio);
+    g.font = `${fs}px Consolas, monospace`;
+    g.textBaseline = 'top';
+    for (const b of bars) {
+      const bx = Math.round(x(b.t));
+      const labeled = b.n >= 1 && (b.n - 1) % every === 0;
+      g.fillStyle = b.n === 1 ? 'rgba(61, 220, 151, .9)' : labeled ? 'rgba(255, 255, 255, .55)' : 'rgba(255, 255, 255, .28)';
+      g.fillRect(bx, 0, Math.max(1, Math.round(devicePixelRatio)), h);
+      if (labeled) {
+        const label = String(b.n);
+        const tw = g.measureText(label).width;
+        g.fillStyle = 'rgba(12, 13, 16, .85)';
+        g.fillRect(bx + 1, 0, tw + 6 * devicePixelRatio, fs + 4 * devicePixelRatio);
+        g.fillStyle = b.n === 1 ? '#3ddc97' : '#e7e8ec';
+        g.fillText(label, bx + 4 * devicePixelRatio, 2 * devicePixelRatio);
+      }
+    }
   }
   if (live.sel) {
     g.fillStyle = '#fff';
@@ -427,7 +610,9 @@ function liveDraw() {
   g.fillStyle = '#3ddc97';
   g.fillRect(x(p) - 1, 0, 2, h);
   const [a, b] = liveRange();
-  const fit = live.fit ? ` · ${live.fit.beats} beat${live.fit.beats === 1 ? '' : 's'} at ${live.fit.bpm.toFixed(1)} BPM` : '';
+  const f = live.fit;
+  const fit = !f ? '' : f.bars ? ` · bar${f.bars === 1 ? ` ${f.fromBar}` : `s ${f.fromBar}–${f.fromBar + f.bars - 1}`} (${f.bars} bar${f.bars === 1 ? '' : 's'}) at ${f.bpm.toFixed(1)} BPM`
+    : ` · ${f.beats} beat${f.beats === 1 ? '' : 's'} at ${f.bpm.toFixed(1)} BPM`;
   $('liveSelLabel').textContent = live.sel ? `${fmt(a)} → ${fmt(b)} (${(b - a).toFixed(2)} s)${fit}` : `whole take · ${d.toFixed(2)} s`;
 }
 
@@ -468,23 +653,30 @@ function wireLiveWave() {
     // Grab an edge of the selection to adjust it; anywhere else starts a new one.
     if (live.sel && Math.abs(px(live.sel.a) - x) < 7) live.drag = { edge: 'a' };
     else if (live.sel && Math.abs(px(live.sel.b) - x) < 7) live.drag = { edge: 'b' };
-    else { live.drag = { from: t }; live.sel = { a: t, b: t }; }
+    else { live.drag = { from: t, snapFrom: liveSnap(t, e) }; live.sel = { a: t, b: t }; }
     live.fit = null;
     liveDraw();
   });
   window.addEventListener('mousemove', (e) => {
     if (!live.drag || !live.take) return;
-    const t = at(e);
+    const t = liveSnap(at(e), e);
     if (live.drag.edge) live.sel[live.drag.edge] = t;
-    else live.sel = { a: Math.min(live.drag.from, t), b: Math.max(live.drag.from, t) };
+    else {
+      let from = live.drag.snapFrom;
+      let to = t;
+      // Less than a bar dragged: fall back to beats rather than collapse onto one bar line.
+      if (to === from && Math.abs(at(e) - live.drag.from) > 0.05) { from = liveSnap(live.drag.from, { shiftKey: true }); to = liveSnap(at(e), { shiftKey: true }); }
+      live.sel = { a: Math.min(from, to), b: Math.max(from, to) };
+    }
     if (live.sel.a > live.sel.b) { live.sel = { a: live.sel.b, b: live.sel.a }; live.drag.edge = live.drag.edge === 'a' ? 'b' : 'a'; }
     liveDraw();
   });
-  window.addEventListener('mouseup', () => {
+  window.addEventListener('mouseup', (e) => {
     if (!live.drag) return;
     const wasClick = !live.drag.edge && live.sel && live.sel.b - live.sel.a < 0.02;
-    if (wasClick) { live.cursor = live.sel.a; live.sel = null; }
+    if (wasClick) { live.cursor = live.drag.from; live.sel = null; }
     live.drag = null;
+    live.fit = liveGridFit();
     if (live.player) livePlay(true);
     liveDraw();
   });
@@ -550,6 +742,21 @@ function liveSetLoop(on) {
 async function liveFit() {
   const t = live.take;
   if (!t) return;
+  const g = t.source.grid;
+  if (g) {
+    // With a grid: the selection (or the bar under the cursor) onto whole bars.
+    const bars = gridBars(g).map((b) => b.t);
+    const [a0, b0] = live.sel ? liveRange() : [live.cursor, live.cursor];
+    let ia = nearestIndex(bars, a0);
+    let ib = nearestIndex(bars, b0);
+    if (!live.sel) { ia = Math.max(0, bars.findLastIndex((v) => v <= a0 + 0.002)); ib = ia + 1; }
+    if (ib <= ia) ib = ia + 1;
+    if (ib >= bars.length) return toast('There is no whole bar there.');
+    live.sel = { a: bars[ia], b: bars[ib] };
+    live.fit = liveGridFit();
+    liveSetLoop(true);
+    return liveDraw();
+  }
   const [a, b] = liveRange();
   const sr = t.buffer.sampleRate;
   const chans = liveSlice(t.buffer, a, b);
@@ -716,6 +923,16 @@ function initLive() {
   $('livePlayBtn').addEventListener('click', () => livePlay());
   $('liveLoopBtn').addEventListener('click', () => liveSetLoop(!live.loop));
   $('liveFitBtn').addEventListener('click', liveFit);
+  $('gridSnapBtn').addEventListener('click', () => { live.snap = !live.snap; state.live.snap = live.snap; save(); liveRenderGrid(); });
+  $('gridEarlier').addEventListener('click', () => liveShiftBar1(-1));
+  $('gridLater').addEventListener('click', () => liveShiftBar1(1));
+  $('gridHere').addEventListener('click', liveBar1AtCursor);
+  $('gridHalf').addEventListener('click', liveHalfTime);
+  $('gridDouble').addEventListener('click', liveDoubleTime);
+  $('gridBpm').addEventListener('change', (e) => liveSetBpm(Number(e.target.value)));
+  $('gridPerBar').addEventListener('change', (e) => liveGridEdit((g) => { g.perBar = Number(e.target.value); }));
+  $('gridDetect').addEventListener('click', () => { if (live.take) { live.take.source.grid = null; liveFindGrid(live.take.source); } });
+  live.snap = liveCfg().snap !== false;
   $('liveCropBtn').addEventListener('click', liveCrop);
   $('liveToPadBtn').addEventListener('click', () => liveToPad(false));
   $('liveToKeysBtn').addEventListener('click', () => liveToPad(true));
@@ -726,6 +943,7 @@ function initLive() {
   wireLiveWave();
   setLiveLearning(false);
   liveRenderTakes();
+  liveRenderGrid();
   const last = liveTakes().pop();
   if (last) liveSelectTake(last.id);
   setInterval(liveTick, 50);
@@ -778,9 +996,41 @@ window.__smokeLive = async () => {
   await liveSelectTake(take.id);
   $('liveChopMode').value = 'equal';
   out.chopped = await liveChop();
-  // Tidy up: delete both takes.
+  // Bar grid on a synthetic 120 BPM take (16 s): a low thump on each downbeat, clicks on the beats.
+  {
+    const sr = ctx.sampleRate;
+    const n = sr * 16;
+    const L = new Float32Array(n);
+    for (let k = 0; k < 32; k++) {
+      const t0 = 0.5 + k * 0.5;
+      const down = k % 4 === 0;
+      for (let i = 0; i < sr * 0.25; i++) {
+        const t = i / sr;
+        L[Math.floor(t0 * sr) + i] += (down ? 0.9 * Math.sin(2 * Math.PI * 60 * t) * Math.exp(-t * 14) : 0) + 0.5 * Math.sin(2 * Math.PI * (down ? 220 : 880) * t) * Math.exp(-t * 40);
+      }
+    }
+    await liveSaveTake([L], 'Grid · take');
+    const g = await liveFindGrid(live.take.source);
+    const bars = g ? gridBars(g) : [];
+    const one = bars.find((b) => b.n === 1);
+    live.sel = { a: liveSnap(2.3), b: liveSnap(5.6) };
+    live.fit = liveGridFit();
+    const fitBars = live.fit && live.fit.bars;
+    const bpm0 = g && gridBpm(g);
+    liveDoubleTime();
+    const doubled = gridBpm(live.take.source.grid);
+    liveHalfTime();
+    const halved = gridBpm(live.take.source.grid);
+    const first0 = live.take.source.grid.first;
+    liveShiftBar1(1);
+    const shifted = live.take.source.grid.first - first0;
+    liveDraw();
+    out.grid = g && { bpm: +bpm0.toFixed(1), bars: bars.filter((b) => b.n >= 1).length, bar1: one && one.t, sel: [+live.sel.a.toFixed(2), +live.sel.b.toFixed(2)], fitBars, doubled: +doubled.toFixed(1), halved: +halved.toFixed(1), shifted, saved: !!state.sources.find((s) => s.id === live.take.source.id).grid };
+  }
+  // Tidy up: delete the three takes.
   const realConfirm = window.confirm;
   window.confirm = () => true;
+  await liveDeleteTake();
   await liveDeleteTake();
   await liveDeleteTake();
   window.confirm = realConfirm;

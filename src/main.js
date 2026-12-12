@@ -662,7 +662,9 @@ function createWindow() {
         if (!lv.devices || !lv.recording || lv.audio.buffer !== 'low' || !(lv.audio.outputs > 1) || !lv.recOnly || !lv.take || !lv.take.added || !lv.take.selected || !(lv.take.seconds > 1.2 && lv.take.seconds < 2.2)
           || !(Math.abs(lv.take.decoded - lv.take.seconds) < 0.05) || !(Math.abs(lv.crop - 0.8) < 0.03) || !lv.previewLooping
           || !lv.pad || lv.pad.mode !== 'loop' || !(Math.abs(lv.pad.seconds - 0.8) < 0.05) || !lv.pad.keys || !lv.notePlays
-          || !(lv.chopped > 0) || lv.takesLeft !== 0) errors++;
+          || !(lv.chopped > 0) || lv.takesLeft !== 0
+          || !lv.grid || Math.abs(lv.grid.bpm - 120) > 1 || lv.grid.bars < 6 || !lv.grid.fitBars || Math.abs(lv.grid.doubled - 240) > 2
+          || Math.abs(lv.grid.halved - 120) > 1 || lv.grid.shifted !== 1 || !lv.grid.saved) errors++;
         const finals = fs.readdirSync(recordingsDir).filter((f) => f.endsWith('.mp4'));
         console.log('SMOKE_FILES', JSON.stringify(finals.map((f) => [f, fs.statSync(path.join(recordingsDir, f)).size])));
         const ws = auto.wholeSong;

@@ -139,7 +139,13 @@ input[type=range] { accent-color: var(--accent); width: 90px; }
 .srcTab { padding: 5px 14px; }
 .srcTab.on { background: var(--accent); border-color: var(--accent); color: #140600; font-weight: 600; }
 body.liveTab #sourcePanel .videoOnly { display: none; }
-body.liveTab #viewer { flex: 1 1 0; min-height: 90px; }
+body.liveTab #viewer { flex: 1 1 0; min-height: 70px; }
+body.liveTab #sourcePanel { overflow-y: auto; }
+#gridRow { gap: 6px; }
+#gridRow button { padding: 4px 9px; }
+#gridRow #gridBpm { width: 70px; padding: 4px 6px; }
+#gridRow select { flex: none; padding: 4px 6px; }
+#gridLabel { margin-left: auto; }
 body.liveTab #playBtn, body.liveTab #timeLabel, body.liveTab .transport .rate { display: none; }
 #livePanel { display: flex; flex-direction: column; gap: 8px; flex: none; }
 #livePanel .spacer { flex: 1; }
@@ -148,7 +154,7 @@ body.liveTab #playBtn, body.liveTab #timeLabel, body.liveTab .transport .rate { 
 body.liveRec #liveRecBtn { background: #7a1420; border-color: #ff3b4e; color: #fff; }
 body.liveRec #liveTime { color: #ff3b4e; }
 body.liveRec #sourcePanel { border-color: #ff3b4e; }
-#liveStrips { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; max-height: 200px; flex: none; }
+#liveStrips { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; max-height: 134px; flex: none; }
 .strip { display: flex; align-items: center; gap: 6px; }
 .strip button { padding: 4px 9px; }
 .strip .arm { color: var(--dim); }
@@ -167,4 +173,4 @@ body.liveRec #sourcePanel { border-color: #ff3b4e; }
 .strip .smon { flex: none; padding: 4px 7px; }
 .strip .smon.speakers { border-color: var(--accent); color: var(--text); }
 #liveTakeName { width: 170px; }
-#liveWave { width: 100%; height: 90px; flex: none; background: #0c0d10; border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; display: block; }
+#liveWave { width: 100%; height: 110px; flex: none; background: #0c0d10; border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; display: block; }
