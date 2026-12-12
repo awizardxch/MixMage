@@ -59,7 +59,21 @@ npm start
 
 Your library lives in `Videos/Video Sampler` (the app's original name).
 
-### Building the Windows app
+#### ASIO monitoring (zero-delay monitoring)
+
+Mixmage plays through Chromium's audio engine, which goes through Windows' shared audio path:
+around 50 ms from an input to the speakers on a UMC404HD. In the Live tab, **Monitor → ASIO: <your
+interface's driver>** monitors inputs set to *Speakers* inside the interface's own ASIO driver
+instead, like a DAW does: about 6 ms at a 64-sample buffer. Pick the buffer (32-256 samples) and
+which outputs it plays on beside it; ⚙ opens the driver's settings. Takes still record as before.
+While Mixmage holds an ASIO driver, other programs (Ableton and so on) cannot use it; set Monitor
+back to *Windows audio* to let go of it.
+
+It is a small native helper, `bin/mixmage-asio.exe`, built from `native/asio-monitor.cpp` with the
+Visual Studio C++ build tools (`npm run asio`; `npm run dist` builds it first). ASIO is a trademark
+of Steinberg Media Technologies GmbH.
+
+## Building the Windows app
 
 ```
 npm run dist    # dist/Mixmage-Setup-<version>.exe, plus dist/win-unpacked/Mixmage.exe

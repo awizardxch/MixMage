@@ -479,6 +479,10 @@ function registerIpc() {
   ipcMain.handle('source:remove', guard((_e, id) => removeSourceFiles(id)));
   ipcMain.handle('live:save', guard((_e, bytes, meta) => saveTake(bytes, meta)));
   ipcMain.handle('live:audio', (_e, id) => fs.promises.readFile(path.join(libraryDir, `${safeId(id)}.wav`)));
+  ipcMain.handle('asio:list', () => asioList());
+  ipcMain.handle('asio:start', (e, opts) => asioStart(e.sender, opts || {}));
+  ipcMain.handle('asio:send', (_e, line) => { if (asio && /^(gain \d+ \d+ [\d.]+|mute|panel)$/.test(line)) asio.stdin.write(`${line}\n`); });
+  ipcMain.handle('asio:stop', () => asioStop());
   ipcMain.handle('clip:cut', guard((_e, opts) => cutClip(opts)));
   ipcMain.handle('source:hits', (_e, opts) => findHits(opts));
   ipcMain.handle('yt:search', (_e, q) => searchYoutube(q));
@@ -568,6 +572,61 @@ async function runDemo() {
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('DEMO_DONE', JSON.stringify({ final, app: app2, framesUsed: used.length }));
 }
+
+// ---------- ASIO monitor ----------
+// bin/mixmage-asio.exe (native/asio-monitor.cpp) opens an ASIO driver and plays inputs to outputs inside
+// the driver's callback: monitoring in a few ms instead of Windows' shared path. One at a time.
+const asioExe = path.join(binDir, 'mixmage-asio.exe');
+let asio = null;
+
+function asioList() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32' || !fs.existsSync(asioExe)) return resolve([]);
+    const c = spawn(asioExe, ['--list'], { windowsHide: true });
+    let out = '';
+    c.stdout.on('data', (d) => { out += d; });
+    c.on('error', () => resolve([]));
+    c.on('close', () => { try { resolve(JSON.parse(out).drivers || []); } catch { resolve([]); } });
+  });
+}
+
+function asioStop() {
+  const c = asio;
+  asio = null;
+  if (!c) return;
+  try { c.stdin.end('quit\n'); } catch {}
+  setTimeout(() => { try { c.kill(); } catch {} }, 2000);
+}
+
+function asioStart(sender, { driver, buffer }) {
+  asioStop();
+  if (!fs.existsSync(asioExe)) return Promise.resolve({ error: 'The ASIO helper is missing (npm run asio builds it).' });
+  return new Promise((resolve) => {
+    const c = spawn(asioExe, ['--driver', String(driver), '--buffer', String(Number(buffer) || 64)], { windowsHide: true });
+    asio = c;
+    let settled = false;
+    const settle = (m) => { if (!settled) { settled = true; resolve(m); } };
+    let buf = '';
+    c.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        let m;
+        try { m = JSON.parse(line); } catch { continue; }
+        if (m.ready || m.error) settle(m);
+        if (asio === c && !sender.isDestroyed()) sender.send('asio', m);
+      }
+    });
+    c.on('error', (e) => settle({ error: e.message }));
+    c.on('exit', (code) => {
+      settle({ error: `The ASIO helper stopped (${code}).` });
+      if (asio === c) { asio = null; if (!sender.isDestroyed()) sender.send('asio', { closed: true, code }); }
+    });
+  });
+}
+app.on('will-quit', asioStop);
 
 function createWindow() {
   // Web MIDI and the audio interface's inputs (getUserMedia) need an explicit grant in Electron.
@@ -683,6 +742,7 @@ function createWindow() {
           || !(lv.chopped > 0) || lv.takesLeft !== 0
           || !lv.grid || Math.abs(lv.grid.bpm - 120) > 1 || lv.grid.bars < 6 || !lv.grid.fitBars || Math.abs(lv.grid.doubled - 240) > 2
           || Math.abs(lv.grid.halved - 120) > 1 || lv.grid.shifted !== 1 || !lv.grid.saved
+          || !lv.asio || lv.asio.inputs.join() !== '3' || lv.asio.m !== '0000 0011 0010 0001' || lv.asio.onAsio.mon !== 0 || lv.asio.onAsio.rec !== 1 || lv.asio.offAsio.mon !== 1
           || !lv.leadIn || Math.abs(lv.leadIn.bpm - 140) > 1 || !(Math.abs(lv.leadIn.bar1 - 1.3) < 0.04)
           || !lv.metro || !/Count-in/.test(lv.metro.counting) || !/Stop/.test(lv.metro.afterCount) || !lv.metro.clickedBeforeBar1
           || !lv.metro.stopped || !lv.metro.click || Math.abs(lv.metro.bpm - 120) > 0.01 || !(lv.metro.bar1 > 2.1 && lv.metro.bar1 < 2.5)) errors++;

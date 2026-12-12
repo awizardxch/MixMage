@@ -10,7 +10,8 @@
     "setup": "node scripts/setup.js",
     "postinstall": "node scripts/setup.js",
     "smoke": "electron . --smoke",
-    "dist": "electron-builder --win",
+    "asio": "node scripts/build-asio.js",
+    "dist": "node scripts/build-asio.js && electron-builder --win",
     "icon": "electron scripts/make-icon.js"
   },
   "dependencies": {
@@ -41,7 +42,8 @@
         "from": "bin",
         "to": "bin",
         "filter": [
-          "yt-dlp.exe"
+          "yt-dlp.exe",
+          "mixmage-asio.exe"
         ]
       }
     ],

@@ -142,6 +142,14 @@ body.liveTab #sourcePanel .videoOnly { display: none; }
 body.liveTab #viewer { flex: 1 1 0; min-height: 70px; }
 body.liveTab #sourcePanel { overflow-y: auto; }
 #gridRow { gap: 6px; }
+#audioRow { gap: 6px; flex-wrap: wrap; }
+#audioRow label { flex: none; }
+#audioRow select { flex: none; min-width: 0; padding: 4px 6px; }
+#audioRow #audioOut { width: 190px; }
+#audioRow #monEngine { width: 175px; }
+#audioRow .asioOnly { display: none; flex: none; padding: 4px 6px; }
+#audioRow.asio .asioOnly { display: inline-block; }
+#audioRow.asio #audioDelay { color: var(--ok); }
 #metroRow { gap: 6px; }
 #metroRow select, #metroRow input[type=number] { flex: none; padding: 4px 6px; }
 #metroRow #metroBpm { width: 70px; }
@@ -179,9 +187,6 @@ body.liveRec #sourcePanel { border-color: #ff3b4e; }
 .strip .lvl { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, var(--ok) 0 70%, #e8c547 70% 90%, #ff3b4e 90%); background-size: 120px 100%; }
 .strip.clip .meter { border-color: #ff3b4e; box-shadow: 0 0 6px #ff3b4e; }
 #liveTakes { flex: 1; }
-#audioRow label { flex: 1; min-width: 0; }
-#audioRow select { flex: 1; min-width: 0; padding: 4px 7px; }
-#audioRow #audioLatency { flex: none; }
 .strip .smon { flex: none; padding: 4px 7px; }
 .strip .smon.speakers { border-color: var(--accent); color: var(--text); }
 #liveTakeName { width: 170px; }

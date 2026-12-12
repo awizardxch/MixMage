@@ -119,14 +119,136 @@ async function liveWire() {
     // Monitor: Speakers plays the input through Mixmage (and into Record output); Rec only sends it
     // to Record output alone, for playing with the interface's own zero-delay direct monitor.
     r.mon = ctx.createGain();
-    r.mon.gain.value = cfg.monitor === true ? 1 : 0;
+    r.mon.gain.value = monGains(cfg).mon;
     r.node.connect(r.mon).connect(master);
     r.rec = ctx.createGain();
-    r.rec.gain.value = cfg.monitor === 'rec' ? 1 : 0;
+    r.rec.gain.value = monGains(cfg).rec;
     r.node.connect(r.rec).connect(mixDest);
   }
   for (const dev of [...live.opened.values()]) if (!used.has(dev.deviceId)) liveClose(dev);
   liveRenderStrips();
+  asioApply();
+}
+
+// Speakers plays through Mixmage, or through the ASIO driver when ASIO monitoring is on (then Mixmage
+// only adds it to Record output, as Rec only does).
+function monGains(cfg) {
+  const speakers = cfg.monitor === true;
+  return { mon: speakers && !live.asio ? 1 : 0, rec: cfg.monitor === 'rec' || (speakers && live.asio) ? 1 : 0 };
+}
+
+// ---------- ASIO monitoring ----------
+const asioPrefs = () => {
+  if (!audioPrefs.asio) audioPrefs.asio = { driver: '', buffer: 64, out: 0 };
+  return audioPrefs.asio;
+};
+
+// The ASIO channels a strip is: an "IN 3-4" endpoint's left side is ASIO input 2 (0-based).
+function asioInputsOf(cfg) {
+  const p = pairOf(cfg.device);
+  const a = p ? p[0] - 1 : 0;
+  return cfg.ch === 'L' ? [a] : cfg.ch === 'R' ? [a + 1] : [a, a + 1];
+}
+
+function asioApply() {
+  const info = live.asio;
+  if (!info) return;
+  const g = asioMatrix(info);
+  for (let i = 0; i < g.length; i++) for (let j = 0; j < g[i].length; j++) window.api.asioSend(`gain ${i} ${j} ${g[i][j]}`);
+}
+
+// [input][output] gains for the strips set to Speakers.
+function asioMatrix(info) {
+  const nIn = info.inputs.length;
+  const nOut = info.outputs.length;
+  const g = Array.from({ length: nIn }, () => new Array(nOut).fill(0));
+  const o = Math.min(asioPrefs().out, Math.max(0, nOut - 2));
+  for (const cfg of liveCfg().strips) {
+    if (cfg.monitor !== true || !live.devices.some((d) => d.label === cfg.device)) continue;
+    const ins = asioInputsOf(cfg).filter((c) => c < nIn);
+    // Mono inputs play in the middle (both sides), stereo pairs left and right.
+    if (ins.length === 1) { g[ins[0]][o] = 1; if (o + 1 < nOut) g[ins[0]][o + 1] = 1; }
+    else ins.forEach((c, k) => { if (o + k < nOut) g[c][o + k] = 1; });
+  }
+  return g;
+}
+
+async function asioConnect() {
+  const p = asioPrefs();
+  live.asio = null;
+  if (!p.driver) { await window.api.asioStop(); asioAfterChange(); return; }
+  $('audioDelay').textContent = 'ASIO: opening…';
+  const m = await window.api.asioStart({ driver: p.driver, buffer: p.buffer });
+  if (m.error) {
+    toast(`ASIO: ${m.error} Monitoring through Windows audio.`);
+    $('audioDelay').textContent = 'ASIO: not open';
+  } else live.asio = m;
+  asioAfterChange();
+}
+
+function asioAfterChange() {
+  for (const r of live.strips) {
+    if (!r.mon) continue;
+    const g = monGains(r.cfg);
+    r.mon.gain.setTargetAtTime(g.mon, ctx.currentTime, 0.01);
+    r.rec.gain.setTargetAtTime(g.rec, ctx.currentTime, 0.01);
+  }
+  asioApply();
+  asioRender();
+  liveRenderDelay();
+}
+
+function asioOnEvent(m) {
+  if (m.ready) { live.asio = m; asioAfterChange(); }
+  else if (m.reset) $('audioDelay').textContent = 'ASIO: driver settings changed…';
+  else if (m.closed) {
+    if (live.asio) toast('The ASIO driver closed. Monitoring through Windows audio.');
+    live.asio = null;
+    asioAfterChange();
+  }
+}
+
+async function asioRenderDrivers() {
+  const sel = $('monEngine');
+  const drivers = await window.api.asioList();
+  live.asioDrivers = drivers;
+  sel.innerHTML = '<option value="">Windows audio</option>';
+  // The interface's own driver first; virtual and wrapper drivers after it.
+  const rank = (n) => (/voicemeeter|asio4all|fl studio|realtek/i.test(n) ? 1 : 0);
+  for (const d of [...drivers].sort((a, b) => rank(a) - rank(b))) {
+    const o = document.createElement('option');
+    o.value = d;
+    o.textContent = `ASIO: ${d}`;
+    sel.appendChild(o);
+  }
+  const p = asioPrefs();
+  if (p.driver && !drivers.includes(p.driver)) { const o = document.createElement('option'); o.value = p.driver; o.textContent = `ASIO: ${p.driver} (not found)`; sel.appendChild(o); }
+  asioRender();
+}
+
+function asioRender() {
+  const p = asioPrefs();
+  $('monEngine').value = p.driver || '';
+  $('asioBuf').value = String(p.buffer);
+  const outs = live.asio ? live.asio.outputs : [];
+  const sel = $('asioOut');
+  sel.innerHTML = '';
+  for (let k = 0; k + 1 < Math.max(outs.length, 2); k += 2) {
+    const o = document.createElement('option');
+    o.value = String(k);
+    o.textContent = outs.length ? `${outs[k]}-${String(outs[k + 1] || '').replace(/^\D+/, '')}` : `Out ${k + 1}-${k + 2}`;
+    sel.appendChild(o);
+  }
+  sel.value = String(Math.min(p.out, Math.max(0, outs.length - 2)));
+  $('audioRow').classList.toggle('asio', !!live.asio);
+}
+
+function wireAsio() {
+  window.api.onAsio(asioOnEvent);
+  $('monEngine').addEventListener('change', (e) => { asioPrefs().driver = e.target.value; saveAudioPrefs(); asioConnect(); });
+  $('asioBuf').addEventListener('change', (e) => { asioPrefs().buffer = Number(e.target.value); saveAudioPrefs(); asioConnect(); });
+  $('asioOut').addEventListener('change', (e) => { asioPrefs().out = Number(e.target.value); saveAudioPrefs(); asioApply(); });
+  $('asioPanel').addEventListener('click', () => window.api.asioSend('panel'));
 }
 
 function liveStart() {
@@ -138,6 +260,8 @@ function liveStart() {
       if (!cfg.strips.length) { cfg.strips = liveDefaultStrips(); save(); }
       await liveWire();
       await liveRenderOutputs();
+      await asioRenderDrivers();
+      if (asioPrefs().driver) await asioConnect();
       navigator.mediaDevices.addEventListener('devicechange', async () => { if (live.recording) return; await liveScan(); await liveWire(); await liveRenderOutputs(); });
     })().catch((e) => { live.ready = null; toast(`Audio inputs: ${e.message}`); throw e; });
   }
@@ -186,8 +310,9 @@ function liveRenderStrips() {
       const v = e.target.value;
       sc.monitor = v === 'speakers' ? true : v === 'rec' ? 'rec' : false;
       e.target.classList.toggle('speakers', v === 'speakers');
-      if (r.mon) r.mon.gain.setTargetAtTime(sc.monitor === true ? 1 : 0, ctx.currentTime, 0.01);
-      if (r.rec) r.rec.gain.setTargetAtTime(sc.monitor === 'rec' ? 1 : 0, ctx.currentTime, 0.01);
+      if (r.mon) r.mon.gain.setTargetAtTime(monGains(sc).mon, ctx.currentTime, 0.01);
+      if (r.rec) r.rec.gain.setTargetAtTime(monGains(sc).rec, ctx.currentTime, 0.01);
+      asioApply();
       save();
     });
     q('.del').addEventListener('click', () => { cfg.strips.splice(k, 1); save(); liveWire(); });
@@ -1053,6 +1178,11 @@ async function liveRenderOutputs() {
 }
 
 function liveRenderDelay() {
+  if (live.asio) {
+    const a = live.asio;
+    $('audioDelay').textContent = `ASIO monitor ≈ ${(((a.inLatency + a.outLatency) / a.rate) * 1000).toFixed(1)} ms`;
+    return;
+  }
   const input = Math.max(0, ...[...live.opened.values()].map((d) => d.stream.getAudioTracks()[0].getSettings().latency || 0));
   const ms = Math.round((input + ctx.baseLatency + (ctx.outputLatency || 0)) * 1000);
   $('audioDelay').textContent = `monitor ≈ ${ms} ms`;
@@ -1155,6 +1285,7 @@ function initLive() {
   $('liveOpenBtn').addEventListener('click', () => { if (live.take) { setSource(live.take.source); showSourceTab('video'); } });
   $('audioOut').addEventListener('change', (e) => liveSetOutput(e.target.value));
   wireMetro();
+  wireAsio();
   if (metroCfg().mode === 'on') metroCfg().mode = 'off'; // never start clicking by itself at launch
   metroRender();
   $('audioLatency').addEventListener('change', (e) => liveSetLatency(e.target.value));
@@ -1270,6 +1401,24 @@ window.__smokeLive = async () => {
     const one = g && gridBars(g).find((b) => b.n === 1);
     out.metro = { counting, afterCount, clickedBeforeBar1, stopped: !metro.running, click: !!(g && g.click), bpm: g && +gridBpm(g).toFixed(2), bar1: one && +one.t.toFixed(3), seconds: +live.take.buffer.duration.toFixed(2) };
     m.mode = 'off';
+  }
+  // ASIO monitoring: endpoint sides map to ASIO channels; Speakers moves off Windows audio while it is on.
+  {
+    const umc = (n) => `IN ${n} (2- BEHRINGER UMC 404HD 192k)`;
+    const info = { inputs: ['In 1', 'In 2', 'In 3', 'In 4'], outputs: ['Out 1', 'Out 2', 'Out 3', 'Out 4'] };
+    const keep = { strips: liveCfg().strips, devices: live.devices, out: asioPrefs().out };
+    live.devices = [{ label: umc('1-2') }, { label: umc('3-4') }];
+    liveCfg().strips = [{ device: umc('1-2'), ch: 'R', monitor: true }, { device: umc('3-4'), ch: 'LR', monitor: true }, { device: umc('3-4'), ch: 'L', monitor: 'rec' }];
+    asioPrefs().out = 2;
+    const m = asioMatrix(info);
+    const was = live.asio;
+    live.asio = info;
+    const onAsio = monGains({ monitor: true });
+    live.asio = was;
+    out.asio = { inputs: asioInputsOf({ device: umc('3-4'), ch: 'R' }), m: m.map((r) => r.join('')).join(' '), onAsio, offAsio: monGains({ monitor: true }), helper: (await window.api.asioList()).length >= 0 };
+    liveCfg().strips = keep.strips;
+    live.devices = keep.devices;
+    asioPrefs().out = keep.out;
   }
   // Tidy up: delete the five takes.
   const realConfirm = window.confirm;

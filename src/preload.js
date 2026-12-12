@@ -18,6 +18,11 @@ contextBridge.exposeInMainWorld('api', {
   removeClip: (clipId) => ipcRenderer.invoke('clip:remove', clipId),
   saveTake: (bytes, meta) => ipcRenderer.invoke('live:save', bytes, meta),
   takeAudio: (id) => ipcRenderer.invoke('live:audio', id),
+  asioList: () => ipcRenderer.invoke('asio:list'),
+  asioStart: (opts) => ipcRenderer.invoke('asio:start', opts),
+  asioSend: (line) => ipcRenderer.invoke('asio:send', line),
+  asioStop: () => ipcRenderer.invoke('asio:stop'),
+  onAsio: (cb) => ipcRenderer.on('asio', (_e, m) => cb(m)),
   openFolder: () => ipcRenderer.invoke('folder:open'),
   onProgress: (cb) => ipcRenderer.on('progress', (_e, d) => cb(d)),
 });
