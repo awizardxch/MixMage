@@ -51,7 +51,12 @@ class MixmageSend extends AudioWorkletProcessor {
     this.block = (options && options.processorOptions && options.processorOptions.block) || 256;
     this.buf = new Float32Array(this.block * 2);
     this.n = 0;
-    this.port.onmessage = (e) => { this.on = !!e.data.on; this.n = 0; };
+    this.out = null; // a direct port to the main process, once given one
+    this.port.onmessage = (e) => {
+      if (e.data.port) { this.out = e.data.port; return; }
+      this.on = !!e.data.on;
+      this.n = 0;
+    };
   }
 
   process(inputs) {
@@ -64,8 +69,12 @@ class MixmageSend extends AudioWorkletProcessor {
       this.buf[this.n * 2] = L ? L[i] : 0;
       this.buf[this.n * 2 + 1] = R ? R[i] : 0;
       if (++this.n === this.block) {
-        this.port.postMessage(this.buf, [this.buf.buffer]);
-        this.buf = new Float32Array(this.block * 2);
+        // To the main process the block is copied: a transferred buffer arrives there as null.
+        if (this.out) this.out.postMessage({ b: this.buf.buffer, r: sampleRate });
+        else {
+          this.port.postMessage(this.buf, [this.buf.buffer]);
+          this.buf = new Float32Array(this.block * 2);
+        }
         this.n = 0;
       }
     }

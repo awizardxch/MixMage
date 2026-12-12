@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, session, shell, MessageChannelMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -481,15 +481,22 @@ function registerIpc() {
   ipcMain.handle('live:save', guard((_e, bytes, meta) => saveTake(bytes, meta)));
   ipcMain.handle('live:audio', (_e, id) => fs.promises.readFile(path.join(libraryDir, `${safeId(id)}.wav`)));
   ipcMain.on('link:pcm', (_e, buf, rate) => linkSend(buf, rate));
+  // A MessagePort from a sender worklet straight to here: its blocks skip the window's main thread
+  // (busy drawing video and the interface), which was most of the link's timing jitter.
+  ipcMain.on('pcm:port', (e, kind) => {
+    const { port1, port2 } = new MessageChannelMain();
+    const send = kind === 'asio' ? (b, r) => asioPcm(b, r) : (b, r) => linkSend(b, r);
+    // Never trust the message's shape: a throw here would be an uncaught main-process error.
+    port1.on('message', (m) => { const d = m && m.data; if (d && d.b && d.r) send(d.b, d.r); });
+    port1.start();
+    e.sender.postMessage('pcm:port', kind, [port2]);
+  });
   ipcMain.handle('link:pipe', () => LINK_PIPE);
   ipcMain.handle('link:state', () => ({ clients: linkClients.size }));
   ipcMain.handle('asio:list', () => asioList());
   ipcMain.handle('asio:start', (e, opts) => asioStart(e.sender, opts || {}));
   ipcMain.handle('asio:send', (_e, line) => { if (asio && /^(gain \d+ \d+ [\d.]+|mute|panel|play -?\d+|playgain [\d.]+|probe [01])$/.test(line)) asio.stdin.write(`${line}\n`); });
-  ipcMain.on('asio:pcm', (_e, buf, rate) => {
-    const s = asioPlayPipe.sock;
-    if (s && buf && s.writableLength < 1 << 18) s.write(mxlPacket(buf, rate));
-  });
+  ipcMain.on('asio:pcm', (_e, buf, rate) => asioPcm(buf, rate));
   ipcMain.handle('asio:stop', () => asioStop());
   ipcMain.handle('clip:cut', guard((_e, opts) => cutClip(opts)));
   ipcMain.handle('source:hits', (_e, opts) => findHits(opts));
@@ -682,6 +689,11 @@ function linkListen() {
   linkServer.listen(LINK_PIPE);
 }
 
+function asioPcm(buf, rate) {
+  const s = asioPlayPipe.sock;
+  if (s && buf && s.writableLength < 1 << 18) s.write(mxlPacket(buf, rate));
+}
+
 function mxlPacket(buf, rate) {
   const body = Buffer.from(buf);
   const head = Buffer.alloc(16);
@@ -701,7 +713,10 @@ function linkSend(buf, rate) {
 
 function createWindow() {
   // Web MIDI and the audio interface's inputs (getUserMedia) need an explicit grant in Electron.
-  const allow = new Set(['midi', 'midiSysex', 'media', 'audioCapture']);
+  // Test runs (--smoke) leave MIDI alone unless SMOKE_MIDI=1: Windows lets one program hold a MIDI
+  // device, and a test copy holding the controller takes it from the Mixmage being played.
+  const noMidi = process.argv.includes('--smoke') && !process.env.SMOKE_MIDI;
+  const allow = new Set(noMidi ? ['media', 'audioCapture'] : ['midi', 'midiSysex', 'media', 'audioCapture']);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allow.has(permission)));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => allow.has(permission));
 

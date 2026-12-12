@@ -1,6 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// A sender worklet's direct port to the main process (see 'pcm:port' in main.js): handed to the page
+// with window.postMessage, since contextBridge cannot carry a MessagePort.
+ipcRenderer.on('pcm:port', (e, kind) => window.postMessage({ mixmagePcmPort: kind }, '*', e.ports));
+
 contextBridge.exposeInMainWorld('api', {
+  pcmPort: (kind) => ipcRenderer.send('pcm:port', kind),
   load: () => ipcRenderer.invoke('state:load'),
   save: (state) => ipcRenderer.invoke('state:save', state),
   addSource: (url) => ipcRenderer.invoke('source:add', url),

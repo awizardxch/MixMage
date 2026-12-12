@@ -152,6 +152,18 @@ function linkBus() {
   return link.bus;
 }
 
+// Gives a sender worklet a port straight to the main process, so its audio skips this page's main
+// thread; until it arrives (or without one) blocks go through the page as before.
+function pcmDirect(node, kind) {
+  const take = (e) => {
+    if (!e.data || e.data.mixmagePcmPort !== kind || !e.ports[0]) return;
+    window.removeEventListener('message', take);
+    node.port.postMessage({ port: e.ports[0] }, [e.ports[0]]);
+  };
+  window.addEventListener('message', take);
+  window.api.pcmPort(kind);
+}
+
 async function linkSet(clients) {
   link.clients = clients;
   if (clients && !link.node) {
@@ -163,6 +175,7 @@ async function linkSet(clients) {
       linkBus().connect(node);
       node.connect(z).connect(ctx.destination);
       node.port.onmessage = (e) => window.api.linkSend(e.data.buffer, ctx.sampleRate);
+      pcmDirect(node, 'link');
       link.node = node;
     })();
     await link.starting;
@@ -192,6 +205,7 @@ async function asioPlaySet(on) {
       outBus.connect(node);
       node.connect(z).connect(ctx.destination);
       node.port.onmessage = (e) => window.api.asioPcm(e.data.buffer, ctx.sampleRate);
+      pcmDirect(node, 'asio');
       asioPlay.node = node;
     })();
     await asioPlay.starting;
