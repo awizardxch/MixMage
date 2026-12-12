@@ -39,7 +39,10 @@ It is the digital, AI-era take on 1980s turntable mixing and sampling.
   grid: every beat is tracked (it follows a player who drifts), bars are numbered from bar 1, and
   selections snap to bar lines (Shift: beats, Alt: free). Fix the grid with Bar 1 ◀ ▶, Bar 1 at
   cursor, a typed BPM, ÷2 / ×2 and beats per bar; the grid is saved with the take, and a bar-snapped
-  loop sent to a pad keeps its bars and beats. Chromium opens two
+  loop sent to a pad keeps its bars and beats. A metronome (off, while recording, or on) counts
+  takes in by 0-2 bars (recorded, for pickups) and lays the take's grid from the click, its output
+  and input delay taken off. The click goes straight to an output (its own if chosen, for
+  headphones), never into takes or Record output; only a microphone near speakers would hear it. Chromium opens two
   channels per device, so a 4-input interface such as the UMC404HD is used as its "IN 1-2" and
   "IN 3-4" endpoints.
 - **Recording.** Record pads into a deck, or record the final output with titles to MP4.

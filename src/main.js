@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -584,6 +584,22 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // Electron has no right-click menu of its own: give text boxes Cut / Copy / Paste, and selected text Copy.
+  win.webContents.on('context-menu', (_e, p) => {
+    if (!p.isEditable && !p.selectionText) return;
+    const f = p.editFlags;
+    const edit = p.isEditable;
+    Menu.buildFromTemplate([
+      { role: 'undo', enabled: f.canUndo, visible: edit },
+      { role: 'redo', enabled: f.canRedo, visible: edit },
+      { type: 'separator', visible: edit },
+      { role: 'cut', enabled: f.canCut, visible: edit },
+      { role: 'copy', enabled: f.canCopy },
+      { role: 'paste', enabled: f.canPaste, visible: edit },
+      { type: 'separator' },
+      { role: 'selectAll', enabled: f.canSelectAll },
+    ]).popup({ window: win });
+  });
 
   if (SMOKE) {
     let errors = 0;
@@ -664,7 +680,9 @@ function createWindow() {
           || !lv.pad || lv.pad.mode !== 'loop' || !(Math.abs(lv.pad.seconds - 0.8) < 0.05) || !lv.pad.keys || !lv.notePlays
           || !(lv.chopped > 0) || lv.takesLeft !== 0
           || !lv.grid || Math.abs(lv.grid.bpm - 120) > 1 || lv.grid.bars < 6 || !lv.grid.fitBars || Math.abs(lv.grid.doubled - 240) > 2
-          || Math.abs(lv.grid.halved - 120) > 1 || lv.grid.shifted !== 1 || !lv.grid.saved) errors++;
+          || Math.abs(lv.grid.halved - 120) > 1 || lv.grid.shifted !== 1 || !lv.grid.saved
+          || !lv.metro || !/Count-in/.test(lv.metro.counting) || !/Stop/.test(lv.metro.afterCount) || !lv.metro.clickedBeforeBar1
+          || !lv.metro.stopped || !lv.metro.click || Math.abs(lv.metro.bpm - 120) > 0.01 || !(lv.metro.bar1 > 2.1 && lv.metro.bar1 < 2.5)) errors++;
         const finals = fs.readdirSync(recordingsDir).filter((f) => f.endsWith('.mp4'));
         console.log('SMOKE_FILES', JSON.stringify(finals.map((f) => [f, fs.statSync(path.join(recordingsDir, f)).size])));
         const ws = auto.wholeSong;

@@ -142,6 +142,18 @@ body.liveTab #sourcePanel .videoOnly { display: none; }
 body.liveTab #viewer { flex: 1 1 0; min-height: 70px; }
 body.liveTab #sourcePanel { overflow-y: auto; }
 #gridRow { gap: 6px; }
+#metroRow { gap: 6px; }
+#metroRow select, #metroRow input[type=number] { flex: none; padding: 4px 6px; }
+#metroRow #metroBpm { width: 70px; }
+#metroRow #metroOut { max-width: 170px; }
+#metroRow input[type=range] { width: 70px; }
+#metroRow button { padding: 4px 9px; }
+#metroRow .metroTip { display: none; font-size: 12px; }
+#metroRow.active .metroTip { display: inline; }
+#metroDots { display: inline-flex; gap: 4px; }
+#metroDots i { width: 10px; height: 10px; border-radius: 50%; background: #2a2d35; }
+#metroDots i.on { background: var(--accent); }
+#metroDots i.one { background: var(--ok); }
 #gridRow button { padding: 4px 9px; }
 #gridRow #gridBpm { width: 70px; padding: 4px 6px; }
 #gridRow select { flex: none; padding: 4px 6px; }

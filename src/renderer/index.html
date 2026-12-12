@@ -81,6 +81,19 @@
           <label class="hint" title="Audio buffer. Lowest delay suits playing live; pick Safe if you hear crackles. Changing it restarts Mixmage's audio.">Buffer <select id="audioLatency"><option value="low">Lowest delay</option><option value="safe">Safe (more delay)</option></select></label>
           <span id="audioDelay" class="mono hint" title="Input to speakers through Mixmage, as Windows reports it. The interface's direct monitor has none."></span>
         </div>
+        <div class="row" id="metroRow">
+          <label class="hint" title="Metronome. While recording: it counts you in and clicks during takes. On: it clicks until you turn it off.">🥁 Click <select id="metroMode"><option value="off">Off</option><option value="rec">While recording</option><option value="on">On</option></select></label>
+          <label class="hint">BPM <input id="metroBpm" type="number" min="30" max="300" step="0.1"></label>
+          <button id="metroFromTake" title="Use the selected take's tempo and beats per bar">Take's BPM</button>
+          <select id="metroPerBar" title="Beats in a bar (the first one is accented)">
+            <option value="2">2/4</option><option value="3">3/4</option><option value="4">4/4</option><option value="5">5/4</option><option value="6">6/4</option><option value="7">7/4</option>
+          </select>
+          <label class="hint" title="Bars of click before bar 1. They are recorded too, so notes played early are kept.">Count-in <select id="metroCount"><option value="0">None</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>
+          <label class="hint">Vol <input id="metroVol" type="range" min="0" max="1" step="0.01"></label>
+          <label class="hint" title="The click is never mixed into takes or Record output, but a microphone near speakers will hear it. Use headphones, or send the click to an output only your headphones play.">to <select id="metroOut"></select></label>
+          <span id="metroDots" title="Beat light: green on the one"></span>
+          <span class="hint metroTip">🎧 headphones keep the click out of the mic</span>
+        </div>
         <div id="liveStrips"></div>
         <div class="row">
           <select id="liveTakes" title="Your takes, newest first"></select>

@@ -75,6 +75,7 @@ async function liveOpen(deviceId) {
   src.connect(tap).connect(sink).connect(ctx.destination);
   const dev = { deviceId, stream, src, split, tap, sink, chunks: null, onDone: null };
   tap.port.onmessage = (e) => {
+    if (e.data.started != null) dev.startFrame = e.data.started;
     if (e.data.chunk && dev.chunks) dev.chunks.push(e.data.chunk);
     if (e.data.done && dev.onDone) dev.onDone();
   };
@@ -224,8 +225,159 @@ function liveTick() {
     lvl.style.width = `${Math.max(0, Math.min(100, ((db + 60) / 60) * 100))}%`;
     r.el.classList.toggle('clip', now - r.clipAt < 1500);
   }
-  if (live.recording) $('liveTime').textContent = fmt((now - live.recording.t0) / 1000);
+  if (live.recording) {
+    $('liveTime').textContent = fmt((now - live.recording.t0) / 1000);
+    const p = live.recording.plan;
+    if (p && p.countIn) {
+      const left = p.bar1 - ctx.currentTime;
+      $('liveRecBtn').textContent = left > 0 ? `Count-in ${Math.ceil(left / (60 / p.bpm))}…` : '■ Stop take';
+    }
+  }
+  metroLight();
   if (live.player) liveDraw();
+}
+
+// ---------- metronome ----------
+// The click plays straight to an output, never through master: it is never in a take or in Record
+// output (only what a microphone hears of it). It can have an output of its own (headphones), its
+// own audio context then. A take recorded to it gets its grid from the click, latency taken off.
+const metro = { ctx: null, gain: null, timer: null, next: 0, beat: 0, running: false, queue: [] };
+const metroCfg = () => {
+  const c = liveCfg();
+  if (!c.metro) c.metro = { mode: 'off', bpm: 120, perBar: 4, countIn: 1, vol: 0.6, sinkId: '' };
+  return c.metro;
+};
+
+async function metroContext() {
+  const m = metroCfg();
+  const want = m.sinkId || '';
+  if (!want) {
+    if (metro.ctx && metro.ctx !== ctx) metro.ctx.close();
+    metro.ctx = ctx;
+  } else if (!metro.ctx || metro.ctx === ctx || metro.ctx.sinkId !== want) {
+    if (metro.ctx && metro.ctx !== ctx) metro.ctx.close();
+    try { metro.ctx = new AudioContext({ latencyHint: 0, sinkId: want }); } catch (e) { toast(`Click output: ${e.message}`); metro.ctx = ctx; }
+  }
+  if (!metro.gain || metro.gain.context !== metro.ctx) {
+    metro.gain = metro.ctx.createGain();
+    metro.gain.connect(metro.ctx.destination);
+  }
+  metro.gain.gain.value = m.vol;
+  if (metro.ctx.state !== 'running') await metro.ctx.resume();
+  return metro.ctx;
+}
+
+function metroClick(c, t, accent) {
+  const o = c.createOscillator();
+  const g = c.createGain();
+  o.frequency.value = accent ? 1760 : 1175;
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(accent ? 1 : 0.55, t + 0.002);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+  o.connect(g).connect(metro.gain);
+  o.start(t);
+  o.stop(t + 0.06);
+}
+
+// Starts the click with a downbeat `delay` seconds from now; returns that time on the click's clock.
+async function metroStart(delay = 0.15) {
+  const c = await metroContext();
+  metroStop();
+  metro.running = true;
+  metro.next = c.currentTime + delay;
+  metro.beat = 0;
+  const first = metro.next;
+  const run = () => {
+    const m = metroCfg();
+    while (metro.next < c.currentTime + 0.12) {
+      metroClick(c, metro.next, metro.beat % m.perBar === 0);
+      metro.queue.push({ t: metro.next, beat: metro.beat % m.perBar });
+      metro.next += 60 / m.bpm;
+      metro.beat++;
+    }
+  };
+  run();
+  metro.timer = setInterval(run, 25);
+  return first;
+}
+
+function metroStop() {
+  clearInterval(metro.timer);
+  metro.timer = null;
+  metro.running = false;
+  metro.queue = [];
+  metroLight();
+}
+
+function metroLight() {
+  const dots = $('metroDots');
+  const m = metroCfg();
+  if (dots.children.length !== m.perBar) dots.innerHTML = '<i></i>'.repeat(m.perBar);
+  let on = -1;
+  if (metro.running && metro.ctx) {
+    const now = metro.ctx.currentTime - (metro.ctx.outputLatency || 0);
+    while (metro.queue.length > 1 && metro.queue[1].t <= now) metro.queue.shift();
+    if (metro.queue.length && metro.queue[0].t <= now && now - metro.queue[0].t < 0.15) on = metro.queue[0].beat;
+  }
+  [...dots.children].forEach((d, k) => { d.className = k === on ? (k === 0 ? 'one' : 'on') : ''; });
+}
+
+// Mode: off, while recording (with the count-in), or on all the time.
+function metroSetMode(mode) {
+  metroCfg().mode = mode;
+  save();
+  if (mode === 'on') metroStart();
+  else if (!live.recording) metroStop();
+  metroRender();
+}
+
+function metroRender() {
+  const m = metroCfg();
+  $('metroMode').value = m.mode;
+  if (document.activeElement !== $('metroBpm')) $('metroBpm').value = m.bpm;
+  $('metroPerBar').value = String(m.perBar);
+  $('metroCount').value = String(m.countIn);
+  $('metroVol').value = m.vol;
+  $('metroRow').classList.toggle('active', m.mode !== 'off');
+  $('metroFromTake').disabled = !(live.take && live.take.source.grid);
+}
+
+async function metroRenderOutputs(outs) {
+  const sel = $('metroOut');
+  sel.innerHTML = '';
+  const add = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; o.title = text; sel.appendChild(o); };
+  add('', 'Same as Mixmage');
+  for (const d of outs) add(d.deviceId, d.label.replace(/\s*\([^)]*\)\s*$/, ''));
+  const m = metroCfg();
+  if (m.sinkId && !outs.some((d) => d.deviceId === m.sinkId)) add(m.sinkId, 'Saved output (not connected)');
+  sel.value = m.sinkId || '';
+}
+
+function wireMetro() {
+  const m = metroCfg;
+  $('metroMode').addEventListener('change', (e) => metroSetMode(e.target.value));
+  $('metroBpm').addEventListener('change', (e) => { const v = Number(e.target.value); if (v >= 30 && v <= 300) { m().bpm = +v.toFixed(2); save(); } metroRender(); });
+  $('metroPerBar').addEventListener('change', (e) => { m().perBar = Number(e.target.value); save(); metroLight(); });
+  $('metroCount').addEventListener('change', (e) => { m().countIn = Number(e.target.value); save(); });
+  $('metroVol').addEventListener('input', (e) => { m().vol = Number(e.target.value); if (metro.gain) metro.gain.gain.value = m().vol; save(); });
+  $('metroOut').addEventListener('change', async (e) => {
+    m().sinkId = e.target.value;
+    save();
+    const wasOn = metro.running;
+    metroStop();
+    await metroContext();
+    if (wasOn) metroStart();
+  });
+  $('metroFromTake').addEventListener('click', () => {
+    const g = live.take && live.take.source.grid;
+    if (!g) return;
+    m().bpm = +gridBpm(g).toFixed(1);
+    m().perBar = g.perBar;
+    save();
+    metroRender();
+    if (metro.running && !live.recording) metroStart();
+  });
+  metroRender();
 }
 
 // ---------- recording ----------
@@ -236,28 +388,46 @@ async function liveRecord() {
   if (!armed.length) return toast(live.strips.some((s) => s.cfg.armed) ? 'The armed input is not connected.' : 'Arm an input first (the ● beside it).');
   if (ctx.state !== 'running') await ctx.resume();
   const devs = [...new Set(armed.map((s) => s.dev))];
-  for (const d of devs) { d.chunks = []; d.tap.port.postMessage('start'); }
-  live.recording = { devs, armed, t0: performance.now() };
+  // With the click: it restarts on a downbeat, the count-in plays (and is recorded, for pickups),
+  // and bar 1 comes after it. Times are kept on the main audio clock.
+  const m = metroCfg();
+  let plan = null;
+  if (m.mode !== 'off') {
+    const c = await metroContext();
+    const first = await metroStart(0.15);
+    const toMain = c === ctx ? 0 : ctx.currentTime - c.currentTime;
+    const beat = 60 / m.bpm;
+    plan = { bpm: m.bpm, perBar: m.perBar, countIn: m.countIn, bar1: first + toMain + m.countIn * m.perBar * beat, outLat: c.baseLatency + (c.outputLatency || 0) };
+  }
+  for (const d of devs) { d.chunks = []; d.startFrame = null; d.tap.port.postMessage('start'); }
+  live.recording = { devs, armed, plan, t0: performance.now() };
   document.body.classList.add('liveRec');
-  $('liveRecBtn').textContent = '■ Stop take';
+  $('liveRecBtn').textContent = plan && plan.countIn ? 'Count-in…' : '■ Stop take';
 }
 
 async function liveStopRecord() {
-  const { devs, armed } = live.recording;
+  const { devs, armed, plan } = live.recording;
   await Promise.all(devs.map((d) => new Promise((res) => { d.onDone = res; d.tap.port.postMessage('stop'); })));
   live.recording = null;
+  if (metroCfg().mode !== 'on') metroStop();
   document.body.classList.remove('liveRec');
   $('liveRecBtn').textContent = '● Record take';
-  // Devices recorded together are cut to the shortest, so their takes line up sample for sample.
-  const n = Math.min(...devs.map((d) => d.chunks.reduce((a, c) => a + c[0].length, 0)));
+  // Devices recorded together start on the same audio frame and are cut to the shortest, so their
+  // takes line up sample for sample.
+  const startFrame = Math.max(...devs.map((d) => d.startFrame || 0));
+  const skipOf = (d) => startFrame - (d.startFrame || startFrame);
+  const n = Math.min(...devs.map((d) => d.chunks.reduce((a, c) => a + c[0].length, 0) - skipOf(d)));
   const joined = new Map(devs.map((d) => {
     const chans = [0, 1].map((c) => {
-      const a = new Float32Array(n);
+      const a = new Float32Array(Math.max(0, n));
       let o = 0;
+      let skip = skipOf(d);
       for (const ch of d.chunks) {
-        const k = Math.min(ch[c].length, n - o);
-        if (k <= 0) break;
-        a.set(ch[c].subarray(0, k), o);
+        let part = ch[c];
+        if (skip) { const k = Math.min(skip, part.length); part = part.subarray(k); skip -= k; }
+        const k = Math.min(part.length, n - o);
+        if (k <= 0) continue;
+        a.set(part.subarray(0, k), o);
         o += k;
       }
       return a;
@@ -269,11 +439,19 @@ async function liveStopRecord() {
   const cfg = liveCfg();
   cfg.takes = (cfg.takes || 0) + 1;
   save();
+  // Recorded to the click: bar 1 is where the player heard it, so the click's output delay and the
+  // input's delay are added to where the click was sent.
+  const gridFor = (s) => {
+    if (!plan) return null;
+    const inLat = s.dev.stream.getAudioTracks()[0].getSettings().latency || 0;
+    const bar1 = plan.bar1 - startFrame / ctx.sampleRate + plan.outLat + inLat;
+    return { ...gridFixed(plan.bpm, bar1, plan.perBar, n / ctx.sampleRate), click: true };
+  };
   let last = null;
   for (const s of armed) {
     const [L, R] = joined.get(s.dev);
     const chans = s.cfg.ch === 'L' ? [L] : s.cfg.ch === 'R' ? [R] : [L, R];
-    last = await liveSaveTake(chans, `${s.cfg.name || 'Input'} · take ${cfg.takes}`) || last;
+    last = await liveSaveTake(chans, `${s.cfg.name || 'Input'} · take ${cfg.takes}`, gridFor(s)) || last;
   }
   if (last && cfg.toPad) await liveToPad(false);
 }
@@ -302,7 +480,7 @@ function wav24(chans, rate) {
   return out;
 }
 
-async function liveSaveTake(chans, name) {
+async function liveSaveTake(chans, name, grid) {
   const rate = ctx.sampleRate;
   const duration = chans[0].length / rate;
   $('liveRecBtn').disabled = true;
@@ -310,6 +488,7 @@ async function liveSaveTake(chans, name) {
   try {
     const source = await window.api.saveTake(wav24(chans, rate), { name, duration });
     if (!source) return null; // demo mode saves nothing
+    if (grid) { source.grid = grid; source.bpm = grid.bpm; source.bpmChecked = true; }
     state.sources.push(source);
     save();
     renderSources();
@@ -474,8 +653,9 @@ function liveRenderGrid() {
   $('gridPerBar').value = g ? String(g.perBar) : '4';
   if (!gridJobs.has(live.take && live.take.source.id)) {
     const bars = g ? gridBars(g).filter((b) => b.n >= 1).length : 0;
-    $('gridLabel').textContent = !live.take ? '' : g ? `${bars} bar${bars === 1 ? '' : 's'}${g.auto ? ' · tracked' : ' · steady'}` : 'No grid';
+    $('gridLabel').textContent = !live.take ? '' : g ? `${bars} bar${bars === 1 ? '' : 's'}${g.auto ? ' · tracked' : g.click ? ' · from the click' : ' · steady'}` : 'No grid';
   }
+  $('metroFromTake').disabled = !g;
 }
 
 // After the grid moves: edges that were on bar lines follow them, and the loop length is re-read.
@@ -833,6 +1013,7 @@ async function liveRenderOutputs() {
   for (const d of outs) add(d.deviceId, d.label.replace(/\s*\([^)]*\)\s*$/, '') + (/virtual|voicemeeter|cable/i.test(d.label) ? ' (virtual)' : ''));
   if (audioPrefs.sinkId && !outs.some((d) => d.deviceId === audioPrefs.sinkId)) add(audioPrefs.sinkId, `${audioPrefs.sinkLabel || 'Saved output'} (not connected)`);
   sel.value = ctx.sinkId || '';
+  metroRenderOutputs(outs);
   $('audioLatency').value = audioPrefs.latency === 'safe' ? 'safe' : 'low';
   liveRenderDelay();
 }
@@ -939,6 +1120,9 @@ function initLive() {
   $('liveChopBtn').addEventListener('click', liveChop);
   $('liveOpenBtn').addEventListener('click', () => { if (live.take) { setSource(live.take.source); showSourceTab('video'); } });
   $('audioOut').addEventListener('change', (e) => liveSetOutput(e.target.value));
+  wireMetro();
+  if (metroCfg().mode === 'on') metroCfg().mode = 'off'; // never start clicking by itself at launch
+  metroRender();
   $('audioLatency').addEventListener('change', (e) => liveSetLatency(e.target.value));
   wireLiveWave();
   setLiveLearning(false);
@@ -1027,9 +1211,26 @@ window.__smokeLive = async () => {
     liveDraw();
     out.grid = g && { bpm: +bpm0.toFixed(1), bars: bars.filter((b) => b.n >= 1).length, bar1: one && one.t, sel: [+live.sel.a.toFixed(2), +live.sel.b.toFixed(2)], fitBars, doubled: +doubled.toFixed(1), halved: +halved.toFixed(1), shifted, saved: !!state.sources.find((s) => s.id === live.take.source.id).grid };
   }
-  // Tidy up: delete the three takes.
+  // Metronome: a take recorded to a 120 BPM click with a 1-bar count-in gets its grid from the click.
+  {
+    const m = metroCfg();
+    Object.assign(m, { mode: 'rec', bpm: 120, perBar: 4, countIn: 1 });
+    await liveRecord();
+    const counting = $('liveRecBtn').textContent;
+    await new Promise((r) => setTimeout(r, 800));
+    const clickedBeforeBar1 = metro.running && metro.beat > 0;
+    await new Promise((r) => setTimeout(r, 2600));
+    const afterCount = $('liveRecBtn').textContent;
+    await liveRecord();
+    const g = live.take.source.grid;
+    const one = g && gridBars(g).find((b) => b.n === 1);
+    out.metro = { counting, afterCount, clickedBeforeBar1, stopped: !metro.running, click: !!(g && g.click), bpm: g && +gridBpm(g).toFixed(2), bar1: one && +one.t.toFixed(3), seconds: +live.take.buffer.duration.toFixed(2) };
+    m.mode = 'off';
+  }
+  // Tidy up: delete the four takes.
   const realConfirm = window.confirm;
   window.confirm = () => true;
+  await liveDeleteTake();
   await liveDeleteTake();
   await liveDeleteTake();
   await liveDeleteTake();

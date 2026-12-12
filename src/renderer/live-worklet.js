@@ -7,7 +7,7 @@ class MixmageTap extends AudioWorkletProcessor {
     this.blocks = [];
     this.frames = 0;
     this.port.onmessage = (e) => {
-      if (e.data === 'start') { this.blocks = []; this.frames = 0; this.on = true; }
+      if (e.data === 'start') { this.blocks = []; this.frames = 0; this.on = true; this.told = false; }
       else if (e.data === 'stop') { this.flush(); this.on = false; this.port.postMessage({ done: true }); }
     };
   }
@@ -28,6 +28,8 @@ class MixmageTap extends AudioWorkletProcessor {
   process(inputs) {
     const inp = inputs[0];
     if (this.on) {
+      // The audio clock frame of the take's first sample, so takes line up with the click.
+      if (!this.told) { this.told = true; this.port.postMessage({ started: currentFrame }); }
       // An input with nothing arriving yet still counts as silence, so devices recorded together stay aligned.
       const block = inp && inp.length ? inp.map((c) => c.slice()) : [new Float32Array(128)];
       this.blocks.push(block);
