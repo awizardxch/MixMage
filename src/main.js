@@ -589,7 +589,7 @@ function createWindow() {
     if (!p.isEditable && !p.selectionText) return;
     const f = p.editFlags;
     const edit = p.isEditable;
-    Menu.buildFromTemplate([
+    const menu = Menu.buildFromTemplate([
       { role: 'undo', enabled: f.canUndo, visible: edit },
       { role: 'redo', enabled: f.canRedo, visible: edit },
       { type: 'separator', visible: edit },
@@ -598,7 +598,9 @@ function createWindow() {
       { role: 'paste', enabled: f.canPaste, visible: edit },
       { type: 'separator' },
       { role: 'selectAll', enabled: f.canSelectAll },
-    ]).popup({ window: win });
+    ]);
+    if (SMOKE) { win.lastContextMenu = { editable: edit, paste: menu.items.some((i) => i.role === 'paste' && i.visible) }; return; }
+    menu.popup({ window: win });
   });
 
   if (SMOKE) {
@@ -683,6 +685,13 @@ function createWindow() {
           || Math.abs(lv.grid.halved - 120) > 1 || lv.grid.shifted !== 1 || !lv.grid.saved
           || !lv.metro || !/Count-in/.test(lv.metro.counting) || !/Stop/.test(lv.metro.afterCount) || !lv.metro.clickedBeforeBar1
           || !lv.metro.stopped || !lv.metro.click || Math.abs(lv.metro.bpm - 120) > 0.01 || !(lv.metro.bar1 > 2.1 && lv.metro.bar1 < 2.5)) errors++;
+        // Right-click in the URL box: an editable context menu with Paste (built, not shown, in smoke runs).
+        const [cx, cy] = await win.webContents.executeJavaScript('(() => { const b = document.getElementById("urlInput").getBoundingClientRect(); return [Math.round(b.left + 30), Math.round(b.top + b.height / 2)]; })()');
+        win.lastContextMenu = null;
+        for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, x: cx, y: cy, button: 'right', clickCount: 1 });
+        await new Promise((r) => setTimeout(r, 600));
+        console.log('SMOKE_MENU', JSON.stringify(win.lastContextMenu));
+        if (!win.lastContextMenu || !win.lastContextMenu.editable || !win.lastContextMenu.paste) errors++;
         const finals = fs.readdirSync(recordingsDir).filter((f) => f.endsWith('.mp4'));
         console.log('SMOKE_FILES', JSON.stringify(finals.map((f) => [f, fs.statSync(path.join(recordingsDir, f)).size])));
         const ws = auto.wholeSong;
