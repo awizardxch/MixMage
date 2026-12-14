@@ -1414,7 +1414,10 @@
     [37, 1, ['forge'], 'forge', '⚒️'], // Strike the next shape
     [38, 1, ['fireworks'], 'cosmos', '🪄'], // And let it go
   ];
-  async function wizPost(fromBar) {
+  // opts.titles: [[pieceBar, {title, sub, center} | null], ...] laid over the picture (setOutputTitle);
+  // opts.pops: [[pieceBar, emoji, bars], ...] own emoji pops; opts.sceneEmoji: false drops WIZ_SCENES'.
+  async function wizPost(fromBar, opts = {}) {
+    const { titles = [], pops = [], sceneEmoji = true } = opts;
     const pools = wizPools();
     const s = state.sources.find((x) => x.id === 'forgeSong');
     if (!s) throw new Error('add "Forge It, Form It" as source forgeSong first');
@@ -1469,8 +1472,10 @@
             fxAdd('zoomPunch', { amount: hard ? 0.5 : 0.3, every: 1 });
             if (build) fxAdd('shake', { amount: 0.3, every: 2 });
           });
-          if (emoji) at(a + 0.02, () => fxText(emoji, { where: 'center', style: 'pop', every: emoji.includes(' ') ? 0.5 : 1, size: emoji.includes(' ') ? 170 : 230, hold: barTime(Math.min(b - a, 2)) - 0.15 }));
+          if (emoji && sceneEmoji) at(a + 0.02, () => fxText(emoji, { where: 'center', style: 'pop', every: emoji.includes(' ') ? 0.5 : 1, size: emoji.includes(' ') ? 170 : 230, hold: barTime(Math.min(b - a, 2)) - 0.15 }));
         }
+        for (const [b, t] of titles) at(b, () => setOutputTitle(t));
+        for (const [b, t, n] of pops) at(b + 0.02, () => fxText(t, { where: 'center', style: 'pop', every: t.includes(' ') ? 0.5 : 1, size: t.includes(' ') ? 170 : 230, hold: barTime(n) - 0.15 }));
         if (drop > 0 && drop < BARS) at(drop, () => fxFlash());
         at(BARS - 0.03, () => fxFreeze(0.6));
       },
@@ -1478,6 +1483,36 @@
   }
   const wizPost30 = () => wizPost(25); // "Short attention, make every bar count" to the end: 30 s
   const wizPost50 = () => wizPost(17); // "Pickaxe, hammer, sparks in flight" to the end: 48.5 s
+
+  // ---------- 🪎 🫙: LP rewards + Chia Cloud Wallet (testnet) promo ----------
+  // wizPost50's cut of "Forge It, Form It" (song bar 17 to the end, ~48.5 s + the echo-out) with the
+  // message as centered titles, as in loveLpPromo; the scene emojis are off so nothing sits under a
+  // title. First half: 🪎 LP rewards (src/docs/lp-rewards.md: XCH or a CAT, no staking, LP never leaves
+  // the wallet, paid daily by amount and time held, anyone funds one, roots about hourly). The bridge
+  // ("Heat rises") turns to 🫙 Chia Cloud Wallet, TESTNET ONLY (sign in, a vault makes its own offer via
+  // createOffer, its signers approve in Cloud Wallet, the router settles it, the page never signs).
+  // Vault-held LP does not earn rewards yet (CloudVaultNotice 'rewards'), so the two stay apart.
+  // 🪎 (the site's LP rewards tab glyph, Unicode 16) draws as an empty box in the app's canvas, so the
+  // titles use ⚒️ (Forge/LP) and name the tab in words.
+  // Piece bar = song bar - 17; the drop ("Forge it, form it, send it out") is piece bar 14.
+  const cloudLpPromo = () => wizPost(17, {
+    sceneEmoji: false,
+    titles: [
+      [0.02, { title: '⚒️ LP rewards', sub: 'Add liquidity to a Forge pool, earn XCH or a CAT', center: true }],
+      [2, { title: 'No staking', sub: 'Your LP never leaves your wallet', center: true }],
+      [4, { title: 'Paid out every day', sub: 'By how much LP you hold, and for how long', center: true }],
+      [6, { title: 'Anyone can fund a campaign', sub: 'Pick a pool, an amount and a length in days', center: true }],
+      [8, { title: 'Claim on the LP rewards tab', sub: 'Rewards post on chain about every hour', center: true }],
+      [10, { title: '🫙 Chia Cloud Wallet', sub: 'Now on the Forge · testnet only', center: true }],
+      [12, { title: 'Sign in with your vault', sub: 'Connect Cloud Wallet from the wallet menu', center: true }],
+      [14, { title: 'Swap from your vault', sub: 'Your vault makes the offer, the Forge settles it', center: true }],
+      [16, { title: 'You approve every offer', sub: 'In Cloud Wallet. The Forge never signs for your vault.', center: true }],
+      [18, { title: 'Try it on testnet', sub: 'Switch to testnet in the wallet menu', center: true }],
+      [20, null],
+      [21, { title: 'forge.awizard.dev', sub: '⚒️ LP rewards · 🫙 Cloud Wallet on testnet', center: true }],
+    ],
+    pops: [[20, '⚒️ 🫙', 1]],
+  });
 
   // ---------- 💗: the LP rewards campaign promo ----------
   // The first LP rewards campaign on mainnet: the ⚒️ 💗 XCH pool pays 97,000 💗 over 7 days
@@ -1579,8 +1614,14 @@
     };
   }
 
+  // Extra-library sources a variant needs, when it should load only those (see __demoPrepare).
+  const DEMO_NEEDS = {
+    cloudLpPromo: [...Object.values(wizSources), 'forgeSong'],
+  };
+
   // ---------- variants ----------
   const variants = {
+    cloudLpPromo,
     loveLpPromo,
     wizPost30,
     wizPost50,
@@ -1818,7 +1859,10 @@
     const ex = window.__demoExtra;
     if (ex) {
       for (const s of ex.sources || []) if (!state.sources.some((x) => x.id === s.id)) state.sources.push(s);
-      const clips = (ex.pads || []).filter(Boolean);
+      // A variant that names its sources loads only those: the whole extra library (4,000+ clips)
+      // outgrew the renderer's memory, which died silently after prepare (2026-12-13).
+      const only = DEMO_NEEDS[window.__demoVariant];
+      const clips = (ex.pads || []).filter((c) => c && (!only || only.includes(c.sourceId)));
       const from = state.pads.length;
       state.pads.push(...clips);
       while (state.pads.length % N) state.pads.push(null);
@@ -1844,7 +1888,7 @@
     L.rrRoot = L.rrTone != null && state.pads[L.rrTone].root != null ? state.pads[L.rrTone].root : 60;
     // The first crate (songs and Road Runner sounds) is only needed by the pieces built on it; the
     // music videos bring their own sources, so they run on a library that no longer holds it.
-    const OWN_CRATE = ['loveLpPromo', 'wizPost30', 'wizPost50', 'etfPromo', 'emptyPacksVideo', 'lavaChickenVideo', 'mothershipVideo', 'rodeoVideo', 'rodeoEdit', 'rodeoFull', 'fxSampler'];
+    const OWN_CRATE = ['cloudLpPromo', 'loveLpPromo', 'wizPost30', 'wizPost50', 'etfPromo', 'emptyPacksVideo', 'lavaChickenVideo', 'mothershipVideo', 'rodeoVideo', 'rodeoEdit', 'rodeoFull', 'fxSampler'];
     const crateOk = Object.values({ td: L.td, gold: L.gold, pp: L.pp, pg: L.pg, rr: L.rr }).every((v) => v.length >= 2);
     if (!OWN_CRATE.includes(window.__demoVariant)) for (const [k, v] of Object.entries({ td: L.td, gold: L.gold, pp: L.pp, pg: L.pg, rr: L.rr })) if (v.length < 2) throw new Error(`not enough clips for "${k}"`);
 
